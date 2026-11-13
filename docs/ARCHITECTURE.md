@@ -7,7 +7,7 @@ flowchart TB
   SPA[React/Vite SPA] -->|REST + secure cookies + CSRF| API[Express]
   SPA <-->|Cookie-authenticated Socket.IO| API
   API --> DB[(MongoDB)]
-  API -->|Private objects| R2[(Cloudflare R2)]
+  API -->|Authenticated raw assets| Cloudinary[(Cloudinary)]
   API --> Mail[Email provider]
   Worker[Render SLA Cron] --> DB
 ```
@@ -56,7 +56,8 @@ flowchart LR
 
 Customer queries exclude internal notes before pagination. Attachments inherit
 the parent message's visibility. The API validates count, size, extension,
-declared MIME, and actual content; uploads use opaque R2 keys. Downloads are
+declared MIME, and actual content; uploads use opaque Cloudinary public IDs with
+the `authenticated` delivery type. Downloads are
 authorized and streamed with private no-store headers. Failed persistence after
 upload triggers best-effort object cleanup.
 

@@ -27,11 +27,10 @@ const environmentSchema = z
     EMAIL_PROVIDER_API_KEY: z.string().min(1).optional(),
     EMAIL_FROM: z.email().optional(),
     EMAIL_API_URL: z.url().default("https://api.resend.com/emails"),
-    ATTACHMENT_STORAGE_PROVIDER: z.enum(["r2"]).optional(),
-    R2_ACCOUNT_ID: z.string().trim().min(1).optional(),
-    R2_ACCESS_KEY_ID: z.string().trim().min(1).optional(),
-    R2_SECRET_ACCESS_KEY: z.string().trim().min(1).optional(),
-    R2_BUCKET_NAME: z.string().trim().min(1).optional(),
+    ATTACHMENT_STORAGE_PROVIDER: z.enum(["cloudinary"]).optional(),
+    CLOUDINARY_CLOUD_NAME: z.string().trim().min(1).optional(),
+    CLOUDINARY_API_KEY: z.string().trim().min(1).optional(),
+    CLOUDINARY_API_SECRET: z.string().trim().min(1).optional(),
   })
   .superRefine((environment, context) => {
     if (environment.NODE_ENV === "production" && !environment.SESSION_SECRET) {
@@ -51,18 +50,17 @@ const environmentSchema = z
         message: "TRUST_PROXY_HOPS must be at least 1 in production",
       });
     }
-    if (environment.ATTACHMENT_STORAGE_PROVIDER === "r2") {
+    if (environment.ATTACHMENT_STORAGE_PROVIDER === "cloudinary") {
       for (const key of [
-        "R2_ACCOUNT_ID",
-        "R2_ACCESS_KEY_ID",
-        "R2_SECRET_ACCESS_KEY",
-        "R2_BUCKET_NAME",
+        "CLOUDINARY_CLOUD_NAME",
+        "CLOUDINARY_API_KEY",
+        "CLOUDINARY_API_SECRET",
       ] as const)
         if (!environment[key])
           context.addIssue({
             code: "custom",
             path: [key],
-            message: `${key} is required for R2 storage`,
+            message: `${key} is required for Cloudinary storage`,
           });
     }
     if (

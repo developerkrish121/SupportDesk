@@ -213,6 +213,17 @@ describe("Phase 7 private attachments", { concurrency: false }, () => {
         contentType: "text/plain",
       });
     assert.equal((await tooMany).status, 400);
+    assert.equal(
+      (
+        await upload(
+          customer,
+          "PUBLIC_REPLY",
+          "too-large.txt",
+          Buffer.alloc(5 * 1024 * 1024 + 1, 97),
+        )
+      ).status,
+      400,
+    );
   });
 
   it("creates private metadata and returns authorized message attachments without storage keys", async () => {
@@ -356,5 +367,35 @@ describe("Phase 7 private attachments", { concurrency: false }, () => {
       });
     assert.equal(partialFailure.status, 503);
     assert.equal(failingStorage.objects.size, 0);
+  });
+
+  it("removes uploaded objects when database persistence fails", async () => {
+    const cleanupStorage = new MemoryAttachmentStorage();
+    const cleanupApp = createApp(environment, cleanupStorage);
+    const cleanupAgent = request.agent(cleanupApp);
+    const login = await cleanupAgent
+      .post("/api/v1/auth/login")
+      .send({ email: "phase7-customer@example.test", password });
+    const original = Attachment.insertMany;
+    Attachment.insertMany = (async () => {
+      throw new Error("simulated database failure");
+    }) as typeof Attachment.insertMany;
+    try {
+      const failed = await cleanupAgent
+        .post(
+          `/api/v1/workspaces/${workspace.id}/tickets/${ticket.id}/messages`,
+        )
+        .set("X-CSRF-Token", login.body.csrfToken)
+        .field("type", "PUBLIC_REPLY")
+        .field("body", "Database failure cleanup")
+        .attach("attachments", Buffer.from("orphan candidate"), {
+          filename: "cleanup.txt",
+          contentType: "text/plain",
+        });
+      assert.equal(failed.status, 500);
+      assert.equal(cleanupStorage.objects.size, 0);
+    } finally {
+      Attachment.insertMany = original;
+    }
   });
 });

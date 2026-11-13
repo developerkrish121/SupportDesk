@@ -14,7 +14,7 @@ by hiding UI.
 
 - Ticket categories, assignment, priority, approved transitions, and activity.
 - Public replies, staff-only notes, notifications, and atomic reopening.
-- Private validated attachments through an authenticated API and optional R2.
+- Private validated attachments through an authenticated API and Cloudinary.
 - Versioned SLA policies, snapshots, idempotent evaluation, and reporting.
 - Role-scoped dashboards, Knowledge Base publishing/search, and CSAT analytics.
 - Authenticated Socket.IO with REST recovery and disconnected-only polling.
@@ -22,7 +22,7 @@ by hiding UI.
 ## Stack
 
 React 19, Vite, Tailwind CSS, Recharts, TypeScript, Express 5, MongoDB/Mongoose,
-Socket.IO, Argon2id, Zod, Cloudflare R2's S3-compatible API, Node test runner,
+Socket.IO, Argon2id, Zod, Cloudinary, Node test runner,
 Vitest, Testing Library, Render, and Vercel.
 
 ## Architecture
@@ -32,7 +32,7 @@ flowchart LR
   Browser[React SPA] -->|REST + cookies + CSRF| API[Express API]
   Browser <-->|Authenticated Socket.IO| API
   API --> Mongo[(MongoDB Atlas)]
-  API --> R2[(Private Cloudflare R2)]
+  API --> Cloudinary[(Authenticated Cloudinary assets)]
   API --> Email[Email provider]
   Cron[Render SLA Cron] --> Mongo
 ```
@@ -80,8 +80,8 @@ Use an untracked `server/.env`; never commit secrets. Development defaults use
 Backend: `NODE_ENV`, `PORT`, `MONGODB_URI`, `APP_ORIGIN`, `API_ORIGIN`,
 `SESSION_SECRET`, `SESSION_TTL_HOURS`, `TRUST_PROXY_HOPS`, `COOKIE_SAME_SITE`,
 optional `COOKIE_DOMAIN`, `EMAIL_PROVIDER_API_KEY`, `EMAIL_FROM`, optional
-`EMAIL_API_URL`, `ATTACHMENT_STORAGE_PROVIDER`, `R2_ACCOUNT_ID`,
-`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME`.
+`EMAIL_API_URL`, `ATTACHMENT_STORAGE_PROVIDER`, `CLOUDINARY_CLOUD_NAME`,
+`CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`.
 
 Frontend: public `VITE_API_ORIGIN` only. Never put secrets in `VITE_*` values.
 Production startup validates required server configuration and the production
@@ -110,7 +110,7 @@ separate Render Cron, and the client deploys to Vercel. Follow the
 
 ## Known limitations
 
-- Live Render/Vercel, email, R2, Cron, cross-origin cookie, and multi-user socket
+- Live Render/Vercel, email, Cloudinary, Cron, cross-origin cookie, and multi-user socket
   behavior require deployed smoke testing.
 - Socket.IO rooms are instance-local; horizontal scaling requires sticky
   routing and a shared adapter.

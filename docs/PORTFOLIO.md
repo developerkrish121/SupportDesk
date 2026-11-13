@@ -19,13 +19,13 @@ provider credentials, or real customer data.
 11. Notifications and a two-browser real-time update demonstration.
 
 These application views can be captured locally with clean demo data. Evidence
-of deployed cookies, R2, email, Cron, and WebSockets remains pending until those
+of deployed cookies, Cloudinary, email, Cron, and WebSockets remains pending until those
 external services are configured and explicitly tested.
 
 ## ATS-friendly resume entry
 
 **SupportDesk — Multi-tenant customer support SaaS**
-React, TypeScript, Express, MongoDB, Socket.IO, Cloudflare R2, Render, Vercel
+React, TypeScript, Express, MongoDB, Socket.IO, Cloudinary, Render, Vercel
 
 - Built workspace-scoped Admin, assigned-Agent, and Customer workflows with
   server-enforced tenant and resource authorization.

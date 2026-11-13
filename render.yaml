@@ -27,14 +27,12 @@ services:
       - key: EMAIL_FROM
         sync: false
       - key: ATTACHMENT_STORAGE_PROVIDER
-        value: r2
-      - key: R2_ACCOUNT_ID
+        value: cloudinary
+      - key: CLOUDINARY_CLOUD_NAME
         sync: false
-      - key: R2_ACCESS_KEY_ID
+      - key: CLOUDINARY_API_KEY
         sync: false
-      - key: R2_SECRET_ACCESS_KEY
-        sync: false
-      - key: R2_BUCKET_NAME
+      - key: CLOUDINARY_API_SECRET
         sync: false
 
   - type: cron

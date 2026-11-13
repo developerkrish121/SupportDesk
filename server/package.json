@@ -13,8 +13,12 @@
     "test": "tsx --test --test-concurrency=1 src/**/*.test.ts src/*.test.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1165.0",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^24.10.1",
     "argon2": "^0.45.2",
+    "cloudinary": "^2.11.0",
     "cors": "^2.8.5",
     "dotenv": "^17.2.3",
     "express": "^5.1.0",
@@ -23,16 +27,12 @@
     "mongoose": "^9.0.0",
     "multer": "^2.5.0",
     "socket.io": "^4.8.4",
+    "typescript": "^5.9.3",
     "zod": "^4.1.13"
   },
   "devDependencies": {
-    "@types/cors": "^2.8.19",
-    "@types/express": "^5.0.5",
-    "@types/multer": "^2.3.0",
-    "@types/node": "^24.10.1",
     "@types/supertest": "^6.0.3",
     "supertest": "^7.1.4",
-    "tsx": "^4.20.6",
-    "typescript": "^5.9.3"
+    "tsx": "^4.20.6"
   }
 }

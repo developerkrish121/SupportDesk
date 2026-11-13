@@ -35,14 +35,14 @@ describe("environment validation", () => {
     );
   });
 
-  it("requires complete private storage configuration when R2 is enabled", () => {
+  it("requires complete private storage configuration when Cloudinary is enabled", () => {
     assert.throws(
       () =>
         parseEnvironment({
           ...validEnvironment,
-          ATTACHMENT_STORAGE_PROVIDER: "r2",
+          ATTACHMENT_STORAGE_PROVIDER: "cloudinary",
         }),
-      /R2_ACCOUNT_ID is required for R2 storage/,
+      /CLOUDINARY_CLOUD_NAME is required for Cloudinary storage/,
     );
   });
 });

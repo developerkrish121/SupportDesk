@@ -26,10 +26,9 @@ Backend names:
 - EMAIL_FROM
 - EMAIL_API_URL
 - ATTACHMENT_STORAGE_PROVIDER
-- R2_ACCOUNT_ID
-- R2_ACCESS_KEY_ID
-- R2_SECRET_ACCESS_KEY
-- R2_BUCKET_NAME
+- CLOUDINARY_CLOUD_NAME
+- CLOUDINARY_API_KEY
+- CLOUDINARY_API_SECRET
 
 Use NODE_ENV=production and TRUST_PROXY_HOPS=1 on Render. COOKIE_SAME_SITE should be none when Vercel and Render are cross-site, or lax with same-site custom domains. COOKIE_DOMAIN is optional and should remain unset for host-only cookies.
 
@@ -71,13 +70,26 @@ Readiness returns 503 until MongoDB is connected. Render terminates TLS; product
 
 ## Private attachment storage
 
-SupportDesk uses a private Cloudflare R2 Standard bucket through its S3-compatible API. Create the bucket separately, leave public development URLs and public bucket access disabled, and create an API token scoped only to object read/write access for that bucket.
+SupportDesk uploads attachments as Cloudinary `raw` assets using the
+`authenticated` delivery type. Authenticated assets cannot be fetched through an
+unsigned public delivery URL.
 
-Configure `ATTACHMENT_STORAGE_PROVIDER=r2` and the four `R2_*` variables on the Render API service. The account endpoint is derived server-side as `https://<account-id>.r2.cloudflarestorage.com` with the R2 `auto` region. Never put these variables in Vercel or a `VITE_*` variable. Local attachment testing requires them in the untracked `server/.env`; automated tests use an in-memory adapter and require no R2 credentials.
+Configure `ATTACHMENT_STORAGE_PROVIDER=cloudinary`, `CLOUDINARY_CLOUD_NAME`,
+`CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` on the Render API service.
+Never put these values in Vercel or a `VITE_*` variable. Local provider testing
+requires them in the untracked `server/.env`; automated route tests use an
+in-memory adapter and provider tests use a mock Cloudinary client.
 
-The private bucket stores opaque object keys only; MongoDB stores workspace-scoped metadata. PDF, PNG, JPG/JPEG, and UTF-8 TXT files are accepted, with a 5 MB per-file and five-file per-message limit. The API validates filenames, declared MIME types, and actual content before upload.
+Cloudinary stores opaque public IDs only; MongoDB stores workspace-scoped
+metadata. PDF, PNG, JPG/JPEG, and UTF-8 TXT files are accepted, with a 5 MB
+per-file and five-file per-message limit. The API validates filenames, declared
+MIME types, and actual content before upload.
 
-Downloads stream through the authenticated API after workspace, ticket, assignment, parent-message, and visibility authorization. R2 keys, credentials, signed URLs, and permanent public URLs are never returned. Responses use verified content types, attachment disposition, `nosniff`, and private no-store caching.
+Downloads stream through the authenticated API after workspace, ticket,
+assignment, parent-message, and visibility authorization. The server generates a
+short-lived signed Cloudinary URL, fetches it server-to-server, and never returns
+that URL, the opaque public ID, or credentials. Responses use verified content
+types, attachment disposition, `nosniff`, and private no-store caching.
 
 If upload or the following MongoDB transaction fails, the API attempts idempotent object cleanup. Cleanup failures are logged with request/message identifiers but without object keys or credentials. Missing objects return the same private not-found response used for unauthorized attachments.
 
@@ -117,28 +129,30 @@ Never run the evaluator inside the API process. Inspect each execution for a suc
 
 Retain the previous Render and Vercel deployments. Roll back application versions before changing database state. Restore Atlas only for data corruption, using the separate-restore process above.
 
-Production attachment readiness requires a private R2 bucket, a bucket-scoped token, and successful deployed upload/download smoke tests.
+Production attachment readiness requires configured Cloudinary credentials and
+successful deployed upload/download, unsigned-access, cleanup, and authorization
+smoke tests.
 
 ## Release evidence checklist
 
 Do not mark an item complete without provider configuration evidence and a
 successful smoke test using non-sensitive staging data.
 
-| Prerequisite                | Repository status                  | Required manual evidence                                                          |
-| --------------------------- | ---------------------------------- | --------------------------------------------------------------------------------- |
-| Render backend              | Configuration prepared             | Deployment, health/readiness, and safe log review                                 |
-| Vercel frontend             | Configuration prepared             | Deployment with the correct `VITE_API_ORIGIN`                                     |
-| Atlas production            | Documentation prepared             | Least-privilege user, explicit DB, network rule, backup policy, restore rehearsal |
-| Cloudflare R2               | Adapter and documentation prepared | Private bucket plus live authorized and unauthorized transfer tests               |
-| Production email            | Adapter and validation prepared    | Verified sender and delivered verification/reset/invitation messages              |
-| SLA Cron                    | Blueprint prepared                 | Successful scheduled execution and idempotency/log review                         |
-| Cross-origin authentication | Implemented locally                | Live Secure/SameSite cookie, CSRF, refresh, and logout checks                     |
-| Socket.IO                   | Implemented and locally integrated | Two-user WebSocket, reconnect, reassignment, logout, and privacy checks           |
+| Prerequisite                | Repository status                  | Required manual evidence                                                            |
+| --------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------- |
+| Render backend              | Configuration prepared             | Deployment, health/readiness, and safe log review                                   |
+| Vercel frontend             | Configuration prepared             | Deployment with the correct `VITE_API_ORIGIN`                                       |
+| Atlas production            | Documentation prepared             | Least-privilege user, explicit DB, network rule, backup policy, restore rehearsal   |
+| Cloudinary                  | Adapter and documentation prepared | Authenticated asset plus live authorized, unsigned, and unauthorized transfer tests |
+| Production email            | Adapter and validation prepared    | Verified sender and delivered verification/reset/invitation messages                |
+| SLA Cron                    | Blueprint prepared                 | Successful scheduled execution and idempotency/log review                           |
+| Cross-origin authentication | Implemented locally                | Live Secure/SameSite cookie, CSRF, refresh, and logout checks                       |
+| Socket.IO                   | Implemented and locally integrated | Two-user WebSocket, reconnect, reassignment, logout, and privacy checks             |
 
 ### Deployment order
 
 1. Provision Atlas production access and backups; rehearse a separate-target restore.
-2. Create the private R2 bucket and bucket-scoped credentials.
+2. Configure a Cloudinary product environment and server-only API credentials.
 3. Configure the verified email sender and provider credential.
 4. Deploy Render with the exact Vercel `APP_ORIGIN`; verify health/readiness.
 5. Deploy Vercel with the HTTPS Render `VITE_API_ORIGIN`.

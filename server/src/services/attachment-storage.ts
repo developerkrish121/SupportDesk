@@ -1,12 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
-import {
-  DeleteObjectCommand,
-  GetObjectCommand,
-  NoSuchKey,
-  PutObjectCommand,
-  S3Client,
-} from "@aws-sdk/client-s3";
+import { v2 as cloudinary } from "cloudinary";
 import type { Environment } from "../config/env.js";
 
 export class StorageUnavailableError extends Error {}
@@ -22,54 +16,77 @@ export function opaqueStorageKey(): string {
   return randomBytes(32).toString("hex");
 }
 
-export class R2AttachmentStorage implements AttachmentStorage {
-  private readonly client: S3Client;
-
+export class CloudinaryAttachmentStorage implements AttachmentStorage {
   constructor(
-    accountId: string,
-    accessKeyId: string,
-    secretAccessKey: string,
-    private readonly bucket: string,
+    cloudName: string,
+    apiKey: string,
+    apiSecret: string,
+    private readonly fetcher: typeof fetch = fetch,
+    private readonly client: typeof cloudinary = cloudinary,
   ) {
-    this.client = new S3Client({
-      region: "auto",
-      endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
-      credentials: { accessKeyId, secretAccessKey },
+    this.client.config({
+      cloud_name: cloudName,
+      api_key: apiKey,
+      api_secret: apiSecret,
+      secure: true,
     });
   }
 
   async put(key: string, body: Buffer, contentType: string) {
-    await this.client.send(
-      new PutObjectCommand({
-        Bucket: this.bucket,
-        Key: key,
-        Body: body,
-        ContentType: contentType,
-      }),
-    );
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const stream = this.client.uploader.upload_stream(
+          {
+            public_id: key,
+            resource_type: "raw",
+            type: "authenticated",
+            overwrite: false,
+            unique_filename: false,
+            context: { content_type: contentType },
+          },
+          (error) => (error ? reject(error) : resolve()),
+        );
+        stream.end(body);
+      });
+    } catch {
+      throw new StorageUnavailableError("Attachment upload failed.");
+    }
   }
 
   async get(key: string): Promise<Readable> {
     try {
-      const result = await this.client.send(
-        new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+      const url = this.client.utils.private_download_url(key, "", {
+        resource_type: "raw",
+        type: "authenticated",
+        expires_at: Math.floor(Date.now() / 1000) + 60,
+      });
+      const response = await this.fetcher(url);
+      if (response.status === 404) throw new StorageObjectMissingError();
+      if (!response.ok || !response.body)
+        throw new StorageUnavailableError("Attachment download failed.");
+      return Readable.fromWeb(
+        response.body as unknown as import("node:stream/web").ReadableStream,
       );
-      if (!result.Body) throw new StorageObjectMissingError();
-      return result.Body as Readable;
     } catch (error) {
       if (
-        error instanceof NoSuchKey ||
-        (error as { name?: string }).name === "NoSuchKey"
+        error instanceof StorageObjectMissingError ||
+        error instanceof StorageUnavailableError
       )
-        throw new StorageObjectMissingError();
-      throw error;
+        throw error;
+      throw new StorageUnavailableError("Attachment download failed.");
     }
   }
 
   async delete(key: string) {
-    await this.client.send(
-      new DeleteObjectCommand({ Bucket: this.bucket, Key: key }),
-    );
+    try {
+      await this.client.uploader.destroy(key, {
+        resource_type: "raw",
+        type: "authenticated",
+        invalidate: true,
+      });
+    } catch {
+      throw new StorageUnavailableError("Attachment cleanup failed.");
+    }
   }
 }
 
@@ -108,12 +125,11 @@ export class MemoryAttachmentStorage implements AttachmentStorage {
 export function createAttachmentStorage(
   environment: Environment,
 ): AttachmentStorage {
-  if (environment.ATTACHMENT_STORAGE_PROVIDER === "r2")
-    return new R2AttachmentStorage(
-      environment.R2_ACCOUNT_ID!,
-      environment.R2_ACCESS_KEY_ID!,
-      environment.R2_SECRET_ACCESS_KEY!,
-      environment.R2_BUCKET_NAME!,
+  if (environment.ATTACHMENT_STORAGE_PROVIDER === "cloudinary")
+    return new CloudinaryAttachmentStorage(
+      environment.CLOUDINARY_CLOUD_NAME!,
+      environment.CLOUDINARY_API_KEY!,
+      environment.CLOUDINARY_API_SECRET!,
     );
   return new DisabledAttachmentStorage();
 }
