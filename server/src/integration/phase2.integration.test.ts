@@ -241,6 +241,30 @@ describe("Phase 2 ticket integration", { concurrency: false }, () => {
       ).status,
       200,
     );
+    const second = await mutate(
+      admin,
+      "post",
+      `/api/v1/workspaces/${workspaceA.id}/categories`,
+      { name: "Technical" },
+    );
+    assert.equal(second.status, 201);
+    assert.equal(
+      (
+        await mutate(
+          admin,
+          "patch",
+          `/api/v1/workspaces/${workspaceA.id}/categories/${second.body.category.id}`,
+          { name: " accounts " },
+        )
+      ).status,
+      409,
+    );
+    await mutate(
+      admin,
+      "patch",
+      `/api/v1/workspaces/${workspaceA.id}/categories/${second.body.category.id}`,
+      { isActive: false },
+    );
   });
 
   it("creates customer and admin tickets with atomic unique numbers and protected defaults", async () => {
@@ -291,6 +315,15 @@ describe("Phase 2 ticket integration", { concurrency: false }, () => {
       3,
     );
     assert.equal(await TicketActivity.countDocuments({ type: "created" }), 5);
+    const categories = await admin.agent.get(
+      `/api/v1/workspaces/${workspaceA.id}/categories`,
+    );
+    assert.equal(
+      categories.body.categories.find(
+        (category: { name: string }) => category.name === "Accounts",
+      ).ticketCount,
+      5,
+    );
     await mutate(
       admin,
       "patch",

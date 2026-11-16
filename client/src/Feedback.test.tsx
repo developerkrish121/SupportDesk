@@ -34,7 +34,12 @@ describe("CustomerFeedback", () => {
     await user.click(screen.getByRole("button", { name: "Submit feedback" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Choose a rating");
     await user.click(screen.getByRole("button", { name: "5 star rating" }));
-    await user.type(screen.getByPlaceholderText("Optional comment"), "Helpful");
+    await user.type(
+      screen.getByPlaceholderText(
+        "Tell us what went well or what could be better",
+      ),
+      "Helpful",
+    );
     await user.click(screen.getByRole("button", { name: "Submit feedback" }));
     expect(apiMock).toHaveBeenCalledWith(
       "/workspaces/workspace-1/tickets/ticket-1/feedback",

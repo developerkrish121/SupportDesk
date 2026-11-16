@@ -6,6 +6,7 @@ import request from "supertest";
 import { createApp } from "../app.js";
 import { parseEnvironment } from "../config/env.js";
 import { Category } from "../models/category.js";
+import { Feedback } from "../models/feedback.js";
 import { AuditEvent } from "../models/audit-event.js";
 import { EmailToken } from "../models/email-token.js";
 import { Invitation } from "../models/invitation.js";
@@ -44,6 +45,7 @@ async function cleanup() {
     throw new Error("Refusing cleanup outside supportdesk_test.");
   await Promise.all([
     AuditEvent.deleteMany({}),
+    Feedback.deleteMany({}),
     SlaProcessingFailure.deleteMany({}),
     SlaEvent.deleteMany({}),
     SlaPolicy.deleteMany({}),
@@ -245,6 +247,22 @@ describe("Phase 5 dashboard integration", { concurrency: false }, () => {
         createdAt: new Date(createdAt.getTime() + 1000),
       },
     ]);
+    await Feedback.insertMany([
+      {
+        workspaceId: workspace._id,
+        ticketId: tickets[0]._id,
+        customerId: customer.membership._id,
+        rating: 5,
+        createdAt,
+      },
+      {
+        workspaceId: workspace._id,
+        ticketId: tickets[1]._id,
+        customerId: customer.membership._id,
+        rating: 3,
+        createdAt: new Date(createdAt.getTime() + 1000),
+      },
+    ]);
   });
 
   after(async () => {
@@ -360,6 +378,13 @@ describe("Phase 5 dashboard integration", { concurrency: false }, () => {
     assert.equal(result.body.sla.trackedTickets, 3);
     assert.equal(result.body.sla.untrackedTickets, 10);
     assert.equal(result.body.recentTickets.length, 10);
+    assert.equal(result.body.performance.averageFirstResponseMs, 30 * 60_000);
+    assert.equal(result.body.performance.averageResolutionMs, 120 * 60_000);
+    assert.equal(result.body.performance.completedFirstResponses, 1);
+    assert.equal(result.body.performance.completedResolutions, 1);
+    assert.equal(result.body.csat.totalResponses, 2);
+    assert.equal(result.body.csat.averageRating, 4);
+    assert.equal(result.body.csat.positivePercentage, 50);
   });
 
   it("returns only the Agent's current assignment cohort and assignment events", async () => {
@@ -392,6 +417,11 @@ describe("Phase 5 dashboard integration", { concurrency: false }, () => {
     assert.equal(result.body.summary.ticketsCreated, 0);
     assert.equal(result.body.summary.currentBacklog, 0);
     assert.deepEqual(result.body.distributions.status, []);
+    assert.equal(result.body.performance.averageFirstResponseMs, null);
+    assert.equal(result.body.performance.averageResolutionMs, null);
+    assert.equal(result.body.csat.totalResponses, 0);
+    assert.equal(result.body.csat.averageRating, null);
+    assert.equal(result.body.csat.positivePercentage, null);
     assert.equal(result.body.trends.created.length, 30);
     assert.equal(
       result.body.trends.created.every(

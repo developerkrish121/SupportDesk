@@ -8,6 +8,7 @@ import {
   requireMembership,
 } from "../middleware/auth.js";
 import { Category } from "../models/category.js";
+import { Ticket } from "../models/ticket.js";
 import { asyncRoute, HttpError, validate } from "../utils/http.js";
 
 const nameSchema = z.string().trim().min(2).max(80);
@@ -30,7 +31,28 @@ export function categoryRouter(environment: Environment) {
         .sort({ name: 1 })
         .select("name isActive createdAt updatedAt")
         .lean();
-      response.json({ categories });
+      const counts = await Ticket.aggregate<{
+        _id: Types.ObjectId;
+        count: number;
+      }>([
+        {
+          $match: {
+            workspaceId: new Types.ObjectId(
+              request.params.workspaceId as string,
+            ),
+          },
+        },
+        { $group: { _id: "$categoryId", count: { $sum: 1 } } },
+      ]);
+      const countByCategory = new Map(
+        counts.map((item) => [item._id.toString(), item.count]),
+      );
+      response.json({
+        categories: categories.map((category) => ({
+          ...category,
+          ticketCount: countByCategory.get(category._id.toString()) ?? 0,
+        })),
+      });
     }),
   );
 
@@ -47,12 +69,29 @@ export function categoryRouter(environment: Environment) {
         request.params.workspaceId,
       );
       const normalized = name.trim().replace(/\s+/g, " ");
-      await Category.create({
-        _id: categoryId,
-        workspaceId,
-        name: normalized,
-        normalizedName: normalizeName(name),
-      });
+      const normalizedName = normalizeName(name);
+      if (await Category.exists({ workspaceId, normalizedName }))
+        throw new HttpError(
+          409,
+          "CATEGORY_NAME_EXISTS",
+          "A category with this name already exists.",
+        );
+      try {
+        await Category.create({
+          _id: categoryId,
+          workspaceId,
+          name: normalized,
+          normalizedName,
+        });
+      } catch (error) {
+        if ((error as { code?: number }).code === 11000)
+          throw new HttpError(
+            409,
+            "CATEGORY_NAME_EXISTS",
+            "A category with this name already exists.",
+          );
+        throw error;
+      }
       response.status(201).json({
         category: {
           id: categoryId,
@@ -89,16 +128,38 @@ export function categoryRouter(environment: Environment) {
       if (data.name !== undefined) {
         updates.name = data.name.trim().replace(/\s+/g, " ");
         updates.normalizedName = normalizeName(data.name);
+        const duplicate = await Category.exists({
+          _id: { $ne: request.params.categoryId },
+          workspaceId: request.params.workspaceId,
+          normalizedName: updates.normalizedName,
+        });
+        if (duplicate)
+          throw new HttpError(
+            409,
+            "CATEGORY_NAME_EXISTS",
+            "A category with this name already exists.",
+          );
       }
       if (data.isActive !== undefined) updates.isActive = data.isActive;
-      const category = await Category.findOneAndUpdate(
-        {
-          _id: request.params.categoryId,
-          workspaceId: request.params.workspaceId,
-        },
-        updates,
-        { returnDocument: "after" },
-      );
+      let category;
+      try {
+        category = await Category.findOneAndUpdate(
+          {
+            _id: request.params.categoryId,
+            workspaceId: request.params.workspaceId,
+          },
+          updates,
+          { returnDocument: "after" },
+        );
+      } catch (error) {
+        if ((error as { code?: number }).code === 11000)
+          throw new HttpError(
+            409,
+            "CATEGORY_NAME_EXISTS",
+            "A category with this name already exists.",
+          );
+        throw error;
+      }
       if (!category)
         throw new HttpError(404, "CATEGORY_NOT_FOUND", "Category not found.");
       response.json({

@@ -5,11 +5,13 @@ export type MailMessage = { to: string; subject: string; text: string };
 export async function sendMail(
   environment: Environment,
   message: MailMessage,
-): Promise<{ preview?: string }> {
+): Promise<{ delivery: "preview" | "provider"; preview?: string }> {
+  if (environment.NODE_ENV === "development")
+    return { delivery: "preview", preview: message.text };
   if (!environment.EMAIL_PROVIDER_API_KEY || !environment.EMAIL_FROM) {
     if (environment.NODE_ENV === "production")
       throw new Error("Email provider is not configured.");
-    return { preview: message.text };
+    return { delivery: "preview", preview: message.text };
   }
 
   const response = await fetch(environment.EMAIL_API_URL, {
@@ -29,5 +31,5 @@ export async function sendMail(
     throw new Error(
       `Email provider rejected the request (${response.status}).`,
     );
-  return {};
+  return { delivery: "provider" };
 }

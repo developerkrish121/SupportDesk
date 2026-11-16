@@ -18,9 +18,15 @@ provider credentials, or real customer data.
 10. CSAT submission and Admin analytics.
 11. Notifications and a two-browser real-time update demonstration.
 
-These application views can be captured locally with clean demo data. Evidence
-of deployed cookies, Cloudinary, email, Cron, and WebSockets remains pending until those
-external services are configured and explicitly tested.
+These application views can be captured locally with clean demo data. Render
+and Vercel are reported as deployed, but evidence of cross-origin cookies,
+Cloudinary transfers, email, Cron, and multi-user WebSockets remains pending
+until those workflows are explicitly tested.
+
+Verified deployment URLs:
+
+- Frontend: <https://supportdesk-jet.vercel.app>
+- Backend: <https://supportdesk-9638.onrender.com>
 
 ## ATS-friendly resume entry
 

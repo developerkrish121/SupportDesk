@@ -52,6 +52,17 @@ type Data = {
       compliancePercentage: number | null;
     };
   };
+  performance?: {
+    averageFirstResponseMs: number | null;
+    averageResolutionMs: number | null;
+    completedFirstResponses: number;
+    completedResolutions: number;
+  };
+  csat?: {
+    totalResponses: number;
+    averageRating: number | null;
+    positivePercentage: number | null;
+  };
   recentTickets: Ticket[];
   slaAttention?: Ticket[];
 };
@@ -221,6 +232,13 @@ export function Dashboard({
   }
   const percent = (value: number | null) =>
     value === null ? "—" : `${value.toFixed(1)}%`;
+  const duration = (value: number | null | undefined) => {
+    if (value === null || value === undefined) return "—";
+    const minutes = Math.round(value / 60_000);
+    if (minutes >= 1_440) return `${(minutes / 1_440).toFixed(1)}d`;
+    if (minutes >= 60) return `${(minutes / 60).toFixed(1)}h`;
+    return `${minutes}m`;
+  };
 
   return (
     <div className="mt-8">
@@ -319,6 +337,27 @@ export function Dashboard({
                   label="Resolution compliance"
                   value={percent(data.sla.resolution.compliancePercentage)}
                 />
+                <Metric
+                  label="Average first response"
+                  value={duration(data.performance?.averageFirstResponseMs)}
+                />
+                <Metric
+                  label="Average resolution"
+                  value={duration(data.performance?.averageResolutionMs)}
+                />
+                <Metric
+                  label="Average CSAT"
+                  value={
+                    data.csat?.averageRating === null ||
+                    data.csat?.averageRating === undefined
+                      ? "—"
+                      : `${data.csat.averageRating.toFixed(1)} / 5`
+                  }
+                />
+                <Metric
+                  label="Positive CSAT (4–5)"
+                  value={percent(data.csat?.positivePercentage ?? null)}
+                />
               </>
             ) : (
               <>
@@ -385,6 +424,49 @@ export function Dashboard({
                 {percent(data.sla.resolution.compliancePercentage)})
               </p>
             </section>
+            {role === "admin" && (
+              <section className="rounded-xl border bg-white p-5 lg:col-span-2">
+                <h2 className="font-semibold">Metric definitions</h2>
+                <dl className="mt-3 grid gap-4 text-sm sm:grid-cols-2">
+                  <div>
+                    <dt className="font-semibold text-slate-800">
+                      Response and resolution averages
+                    </dt>
+                    <dd className="mt-1 text-slate-500">
+                      Elapsed UTC time from ticket creation to the persisted
+                      completed milestone. Pending tickets are excluded.
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-semibold text-slate-800">
+                      SLA compliance
+                    </dt>
+                    <dd className="mt-1 text-slate-500">
+                      Persisted met outcomes divided by met plus breached
+                      outcomes for tickets created in this period.
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-semibold text-slate-800">
+                      Customer satisfaction
+                    </dt>
+                    <dd className="mt-1 text-slate-500">
+                      Average valid rating submitted in this period. Positive
+                      means ratings of 4 or 5.
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-semibold text-slate-800">
+                      Current backlog
+                    </dt>
+                    <dd className="mt-1 text-slate-500">
+                      Current Open, In Progress, and Pending tickets, shown
+                      separately from period ticket volume.
+                    </dd>
+                  </div>
+                </dl>
+              </section>
+            )}
             {role === "agent" && (
               <Tickets
                 title="SLA warnings and breaches"

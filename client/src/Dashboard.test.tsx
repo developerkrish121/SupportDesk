@@ -53,6 +53,17 @@ const base = {
       compliancePercentage: null,
     },
   },
+  performance: {
+    averageFirstResponseMs: 30 * 60_000,
+    averageResolutionMs: 120 * 60_000,
+    completedFirstResponses: 1,
+    completedResolutions: 1,
+  },
+  csat: {
+    totalResponses: 2,
+    averageRating: 4.5,
+    positivePercentage: 100,
+  },
   recentTickets: [
     {
       id: "ticket-1",
@@ -83,7 +94,9 @@ describe("Dashboard", () => {
       "href",
       "/workspaces/workspace-1/tickets/ticket-1",
     );
-    expect(screen.getByText("100.0%")).toBeInTheDocument();
+    expect(screen.getAllByText("100.0%").length).toBeGreaterThan(0);
+    expect(screen.getByText("30m")).toBeInTheDocument();
+    expect(screen.getByText("4.5 / 5")).toBeInTheDocument();
   });
 
   it("refreshes data after a preset change", async () => {

@@ -214,3 +214,7 @@ export async function revokeTicketMembership(
 export function revokeSessionSockets(sessionId: string) {
   io?.in(sessionRoom(sessionId)).disconnectSockets(true);
 }
+
+export function revokeUserSockets(userId: string) {
+  io?.in(userRoom(userId)).disconnectSockets(true);
+}

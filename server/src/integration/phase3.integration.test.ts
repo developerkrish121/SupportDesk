@@ -348,6 +348,37 @@ describe("Phase 3 conversation integration", { concurrency: false }, () => {
       200,
     );
     assert.equal(
+      (
+        await customer.agent
+          .patch(`/api/v1/notifications/${notificationId}/unread`)
+          .set("X-CSRF-Token", customer.csrf)
+      ).body.notification.isRead,
+      false,
+    );
+    const unreadCount = await customer.agent.get(
+      "/api/v1/notifications/unread-count",
+    );
+    assert.equal(unreadCount.status, 200);
+    assert.ok(unreadCount.body.unread > 0);
+    const readAll = await customer.agent
+      .patch("/api/v1/notifications/read-all")
+      .set("X-CSRF-Token", customer.csrf);
+    assert.equal(readAll.status, 200);
+    assert.ok(readAll.body.updated > 0);
+    assert.equal(
+      (await customer.agent.get("/api/v1/notifications/unread-count")).body
+        .unread,
+      0,
+    );
+    assert.equal(
+      (
+        await customer.agent
+          .patch("/api/v1/notifications/not-an-id/unread")
+          .set("X-CSRF-Token", customer.csrf)
+      ).status,
+      400,
+    );
+    assert.equal(
       await Notification.countDocuments({
         recipientId: customer.user._id,
         type: "INTERNAL_NOTE",

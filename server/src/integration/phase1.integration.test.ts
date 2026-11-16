@@ -21,7 +21,7 @@ import { TicketCounter } from "../models/ticket-counter.js";
 import { Ticket } from "../models/ticket.js";
 import { User } from "../models/user.js";
 import { Workspace } from "../models/workspace.js";
-import { hashToken } from "../utils/security.js";
+import { hashPassword, hashToken } from "../utils/security.js";
 
 dotenv.config({ path: ".env", quiet: true });
 dotenv.config({ path: ".env.test", override: true, quiet: true });
@@ -38,8 +38,33 @@ testUri.pathname = `/${requiredDatabase}`;
 const environment = parseEnvironment({
   ...process.env,
   MONGODB_URI: testUri.toString(),
+  EMAIL_PROVIDER_API_KEY: undefined,
+  EMAIL_FROM: undefined,
 });
 const app = createApp(environment);
+const providerApp = createApp(
+  parseEnvironment({
+    ...process.env,
+    NODE_ENV: "test",
+    MONGODB_URI: testUri.toString(),
+    EMAIL_PROVIDER_API_KEY: "configured-for-test",
+    EMAIL_FROM: "support@example.test",
+  }),
+);
+const productionApp = createApp(
+  parseEnvironment({
+    ...process.env,
+    NODE_ENV: "production",
+    MONGODB_URI: testUri.toString(),
+    APP_ORIGIN: "https://supportdesk.example",
+    API_ORIGIN: "https://api.supportdesk.example",
+    SESSION_SECRET: "production-test-session-secret-over-32-characters",
+    TRUST_PROXY_HOPS: "1",
+    COOKIE_SAME_SITE: "none",
+    EMAIL_PROVIDER_API_KEY: "configured-for-test",
+    EMAIL_FROM: "support@example.test",
+  }),
+);
 const password = "StrongPassword123";
 
 function tokenFromPreview(preview: string): string {
@@ -240,6 +265,95 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     );
   });
 
+  it("registers and verifies a Customer only in the selected workspace", async () => {
+    const registration = await request(app)
+      .post("/api/v1/auth/customer/register")
+      .send({
+        workspaceSlug: "workspace-a",
+        name: "Customer Registration",
+        email: "customer-registration@example.test",
+        password,
+      });
+    assert.equal(registration.status, 201);
+    assert.equal(registration.body.workspace.slug, "workspace-a");
+    assert.equal(typeof registration.body.developmentPreview, "string");
+    const user = await User.findOne({
+      email: "customer-registration@example.test",
+    }).orFail();
+    assert.equal(await Membership.countDocuments({ userId: user._id }), 0);
+    const token = tokenFromPreview(registration.body.developmentPreview);
+    assert.equal(
+      (await request(app).post("/api/v1/auth/email/verify").send({ token }))
+        .status,
+      200,
+    );
+    assert.equal(
+      (await request(app).post("/api/v1/auth/email/verify").send({ token }))
+        .status,
+      400,
+    );
+    const membership = await Membership.findOne({ userId: user._id }).orFail();
+    assert.equal(membership.role, "customer");
+    assert.equal(
+      membership.workspaceId.toString(),
+      registration.body.workspace.id,
+    );
+  });
+
+  it("returns a safe delivery error and rolls back a partial Customer", async (context) => {
+    const originalFetch = globalThis.fetch;
+    context.after(() => {
+      globalThis.fetch = originalFetch;
+    });
+    globalThis.fetch = async () => new Response(null, { status: 403 });
+    const email = "delivery-failure@example.test";
+    const tokenCount = await EmailToken.countDocuments({
+      purpose: "email_verification",
+    });
+    const response = await request(providerApp)
+      .post("/api/v1/auth/customer/register")
+      .send({
+        workspaceSlug: "workspace-a",
+        name: "Delivery Failure",
+        email,
+        password,
+      });
+    assert.equal(response.status, 503);
+    assert.equal(response.body.error.code, "EMAIL_DELIVERY_FAILED");
+    assert.equal(await User.countDocuments({ email }), 0);
+    assert.equal(
+      await EmailToken.countDocuments({ purpose: "email_verification" }),
+      tokenCount,
+    );
+  });
+
+  it("rejects existing Admin and Agent identities as Customer registrations", async () => {
+    const workspace = await Workspace.findOne({ slug: "workspace-a" }).orFail();
+    const agent = await User.create({
+      name: "Existing Agent",
+      email: "existing-agent@example.test",
+      passwordHash: await hashPassword(password),
+      emailVerifiedAt: new Date(),
+    });
+    await Membership.create({
+      workspaceId: workspace._id,
+      userId: agent._id,
+      role: "agent",
+    });
+    for (const email of ["admin-a@example.test", agent.email]) {
+      const response = await request(app)
+        .post("/api/v1/auth/customer/register")
+        .send({
+          workspaceSlug: "workspace-a",
+          name: "Duplicate Staff",
+          email,
+          password,
+        });
+      assert.equal(response.status, 409);
+      assert.equal(response.body.error.code, "EMAIL_IN_USE");
+    }
+  });
+
   it("resets passwords and revokes every existing session", async () => {
     await verifyRegistration("reset@example.test");
     const first = await login("reset@example.test");
@@ -293,6 +407,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
       .set("X-CSRF-Token", admin.csrf)
       .send({ email: "agent@example.test" });
     assert.equal(invitation.status, 201);
+    assert.equal(invitation.body.emailDelivery, "preview");
     const invitationToken = tokenFromPreview(
       invitation.body.developmentPreview,
     );
@@ -334,17 +449,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
       .post(`/api/v1/workspaces/${workspaceA.id}/invitations`)
       .set("X-CSRF-Token", admin.csrf)
       .send({ email: "agent@example.test" });
-    const secondToken = tokenFromPreview(secondInvite.body.developmentPreview);
-    const agentSession = await login("agent@example.test");
-    assert.equal(
-      (
-        await agentSession.agent
-          .post("/api/v1/invitations/accept")
-          .set("X-CSRF-Token", agentSession.csrf)
-          .send({ token: secondToken })
-      ).status,
-      200,
-    );
+    assert.equal(secondInvite.status, 409);
     assert.equal(
       await Membership.countDocuments({
         workspaceId: workspaceA._id,
@@ -371,6 +476,144 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
           .send({ token: expiredToken, name: "Expired Agent", password })
       ).status,
       400,
+    );
+  });
+
+  it("never exposes a Customer verification preview in production", async (context) => {
+    const originalFetch = globalThis.fetch;
+    context.after(() => {
+      globalThis.fetch = originalFetch;
+    });
+    globalThis.fetch = async () => new Response(null, { status: 202 });
+    const response = await request(productionApp)
+      .post("/api/v1/auth/customer/register")
+      .send({
+        workspaceSlug: "workspace-a",
+        name: "Production Customer",
+        email: "production-customer@example.test",
+        password,
+      });
+    assert.equal(response.status, 201);
+    assert.equal(response.body.developmentPreview, undefined);
+  });
+
+  it("manages workspace settings, staff roles, removal, and invitation lifecycle safely", async () => {
+    const workspace = await Workspace.findOne({ slug: "workspace-a" }).orFail();
+    const admin = await login("admin-a@example.test");
+    const adminUser = await User.findOne({
+      email: "admin-a@example.test",
+    }).orFail();
+    const agentUser = await User.findOne({
+      email: "agent@example.test",
+    }).orFail();
+    const adminMembership = await Membership.findOne({
+      workspaceId: workspace._id,
+      userId: adminUser._id,
+    }).orFail();
+    const agentMembership = await Membership.findOne({
+      workspaceId: workspace._id,
+      userId: agentUser._id,
+    }).orFail();
+
+    const details = await admin.agent.get(
+      `/api/v1/workspaces/${workspace.id}/administration`,
+    );
+    assert.equal(details.status, 200);
+    assert.equal(details.body.workspace.slug, "workspace-a");
+    assert.ok(details.body.workspace.memberCount >= 2);
+    const updated = await admin.agent
+      .patch(`/api/v1/workspaces/${workspace.id}`)
+      .set("X-CSRF-Token", admin.csrf)
+      .send({ name: "Updated Workspace A" });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.body.workspace.name, "Updated Workspace A");
+
+    assert.equal(
+      (
+        await admin.agent
+          .patch(
+            `/api/v1/workspaces/${workspace.id}/members/${adminMembership.id}`,
+          )
+          .set("X-CSRF-Token", admin.csrf)
+          .send({ role: "agent" })
+      ).status,
+      409,
+    );
+    assert.equal(
+      (
+        await admin.agent
+          .patch(
+            `/api/v1/workspaces/${workspace.id}/members/${agentMembership.id}`,
+          )
+          .set("X-CSRF-Token", admin.csrf)
+          .send({ role: "admin" })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await admin.agent
+          .patch(
+            `/api/v1/workspaces/${workspace.id}/members/${agentMembership.id}`,
+          )
+          .set("X-CSRF-Token", admin.csrf)
+          .send({ role: "agent", status: "deactivated" })
+      ).status,
+      200,
+    );
+    const agentSession = await login("agent@example.test");
+    assert.equal(
+      (
+        await agentSession.agent.get(
+          `/api/v1/workspaces/${workspace.id}/members`,
+        )
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await admin.agent
+          .patch(
+            `/api/v1/workspaces/${workspace.id}/members/${agentMembership.id}`,
+          )
+          .set("X-CSRF-Token", admin.csrf)
+          .send({ status: "active" })
+      ).status,
+      200,
+    );
+
+    const created = await admin.agent
+      .post(`/api/v1/workspaces/${workspace.id}/invitations`)
+      .set("X-CSRF-Token", admin.csrf)
+      .send({ email: "lifecycle-agent@example.test" });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.emailDelivery, "preview");
+    const listed = await admin.agent.get(
+      `/api/v1/workspaces/${workspace.id}/invitations`,
+    );
+    assert.equal(listed.status, 200);
+    assert.ok(
+      listed.body.invitations.some(
+        (item: { status: string }) => item.status === "pending",
+      ),
+    );
+    const resent = await admin.agent
+      .post(
+        `/api/v1/workspaces/${workspace.id}/invitations/${created.body.invitation.id}/resend`,
+      )
+      .set("X-CSRF-Token", admin.csrf)
+      .send({});
+    assert.equal(resent.status, 200);
+    assert.equal(resent.body.emailDelivery, "preview");
+    assert.equal(
+      (
+        await admin.agent
+          .delete(
+            `/api/v1/workspaces/${workspace.id}/invitations/${resent.body.invitation.id}`,
+          )
+          .set("X-CSRF-Token", admin.csrf)
+      ).status,
+      204,
     );
   });
 

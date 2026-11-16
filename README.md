@@ -99,7 +99,8 @@ npm audit --omit=dev
 ```
 
 Database tests load `server/.env.test`, force `/supportdesk_test`, and verify the
-connected database before cleanup. The latest verified run contains 75 tests.
+connected database before cleanup. The latest verified run contains 148 tests
+(75 frontend and 73 backend), all passing.
 
 ## Deployment and screenshots
 
@@ -108,14 +109,46 @@ separate Render Cron, and the client deploys to Vercel. Follow the
 [deployment checklist](docs/DEPLOYMENT.md). Use fictional demo data and the
 [screenshot/demo guide](docs/PORTFOLIO.md); no screenshots are fabricated.
 
+Deployment status reported by the project owner:
+
+- Render API: <https://supportdesk-9638.onrender.com>; `/api/v1/readiness`
+  reports MongoDB connected.
+- Vercel client: <https://supportdesk-jet.vercel.app>.
+
+The final read-only smoke check independently confirmed HTTPS 200 responses from
+the client, API health, and API readiness; readiness reported MongoDB connected.
+It also confirmed exact-origin credentialed CORS, denied-origin behavior, and
+unauthenticated Socket.IO namespace rejection. Authenticated production
+workflows were not exercised against production data.
+
+Production origin configuration:
+
+- `API_ORIGIN=https://supportdesk-9638.onrender.com`
+- `APP_ORIGIN=https://supportdesk-jet.vercel.app`
+- `VITE_API_ORIGIN=https://supportdesk-9638.onrender.com`
+
 ## Known limitations
 
-- Live Render/Vercel, email, Cloudinary, Cron, cross-origin cookie, and multi-user socket
-  behavior require deployed smoke testing.
+- End-to-end cross-origin authentication, Resend delivery, Cloudinary transfer,
+  authenticated multi-user Socket.IO behavior, and Cron execution still require
+  live smoke testing.
+- The Render Cron blueprint is configured but run history is unverified. Render
+  Cron Jobs currently have no free tier and impose a $1 monthly minimum per Cron
+  service, so the scheduled evaluator is not a no-payment-card deployment.
 - Socket.IO rooms are instance-local; horizontal scaling requires sticky
   routing and a shared adapter.
 - Browser E2E automation is not configured. Database/API integration tests and
-  focused component tests provide automated coverage.
+  focused component tests provide automated coverage. The bundled Windows
+  computer-control runtime failed to initialize during final QA, and the
+  headless Edge fallback was blocked by the correctly enforced development
+  registration rate limit before authenticated role screenshots completed.
 - Business calendars, AI, billing, and email-to-ticket are out of scope.
 
 Approved specifications remain in `specifications/SupportDesk_Specifications_v1.0/`.
+
+## Actual UI screenshots
+
+- [Responsive Admin shell](qa-screenshots/admin/admin-1440.png)
+- [Populated Admin ticket queue](qa-screenshots/module3-populated/admin-queue-1440.png)
+- [Agent ticket detail](qa-screenshots/module4/agent-detail-1440.png)
+- [Customer ticket detail on mobile](qa-screenshots/module4/customer-detail-390.png)

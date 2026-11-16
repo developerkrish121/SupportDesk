@@ -9,6 +9,8 @@ import { emitNotification } from "../realtime.js";
 
 export function notificationRouter(environment: Environment) {
   const router = Router();
+  const selectedFields =
+    "workspaceId ticketId messageId slaEventId type isRead readAt createdAt";
   router.get(
     "/",
     authenticate(environment),
@@ -26,9 +28,7 @@ export function notificationRouter(environment: Environment) {
           .sort({ createdAt: -1 })
           .skip((query.page - 1) * query.limit)
           .limit(query.limit)
-          .select(
-            "workspaceId ticketId messageId slaEventId type isRead readAt createdAt",
-          )
+          .select(selectedFields)
           .lean(),
         Notification.countDocuments(filter),
         Notification.countDocuments({ ...filter, isRead: false }),
@@ -43,6 +43,31 @@ export function notificationRouter(environment: Environment) {
           pages: Math.ceil(total / query.limit),
         },
       });
+    }),
+  );
+  router.get(
+    "/unread-count",
+    authenticate(environment),
+    asyncRoute(async (request, response) => {
+      response.json({
+        unread: await Notification.countDocuments({
+          recipientId: request.auth!.user._id,
+          isRead: false,
+        }),
+      });
+    }),
+  );
+  router.patch(
+    "/read-all",
+    authenticate(environment),
+    requireCsrf(environment),
+    asyncRoute(async (request, response) => {
+      const result = await Notification.updateMany(
+        { recipientId: request.auth!.user._id, isRead: false },
+        { isRead: true, readAt: new Date() },
+      );
+      emitNotification([request.auth!.user.id]);
+      response.json({ updated: result.modifiedCount });
     }),
   );
   router.patch(
@@ -67,9 +92,37 @@ export function notificationRouter(environment: Environment) {
         },
         { isRead: true, readAt: new Date() },
         { returnDocument: "after" },
-      ).select(
-        "workspaceId ticketId messageId slaEventId type isRead readAt createdAt",
-      );
+      ).select(selectedFields);
+      if (!notification)
+        throw new HttpError(
+          404,
+          "NOTIFICATION_NOT_FOUND",
+          "Notification not found.",
+        );
+      emitNotification([request.auth!.user.id]);
+      response.json({ notification });
+    }),
+  );
+  router.patch(
+    "/:notificationId/unread",
+    authenticate(environment),
+    requireCsrf(environment),
+    asyncRoute(async (request, response) => {
+      const notificationId = request.params.notificationId;
+      if (
+        typeof notificationId !== "string" ||
+        !Types.ObjectId.isValid(notificationId)
+      )
+        throw new HttpError(
+          400,
+          "VALIDATION_ERROR",
+          "Invalid notification ID.",
+        );
+      const notification = await Notification.findOneAndUpdate(
+        { _id: notificationId, recipientId: request.auth!.user._id },
+        { isRead: false, readAt: null },
+        { returnDocument: "after" },
+      ).select(selectedFields);
       if (!notification)
         throw new HttpError(
           404,

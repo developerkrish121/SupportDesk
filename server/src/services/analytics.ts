@@ -1,4 +1,5 @@
 import { Types } from "mongoose";
+import { Feedback } from "../models/feedback.js";
 import { TicketActivity } from "../models/ticket-activity.js";
 import { Ticket } from "../models/ticket.js";
 import { bucketKeys, type DashboardPeriod } from "../utils/dashboard-period.js";
@@ -262,22 +263,96 @@ export async function dashboardData(
     activityMatch.type = { $in: ["assigned", "reassigned"] };
     activityMatch.toValue = scope.assigneeId;
   }
-  const [activityTrend, currentTotal, actionableTotal, sla, recent] =
-    await Promise.all([
-      TicketActivity.aggregate<TrendCount>([
-        { $match: activityMatch },
-        { $group: { _id: dateTrunc(period), count: { $sum: 1 } } },
-        { $sort: { _id: 1 } },
-      ]),
-      Ticket.countDocuments(currentMatch),
-      Ticket.countDocuments({ ...currentMatch, status: { $in: actionable } }),
-      aggregateSla(scope, { from: period.from, to: period.to }),
-      Ticket.find(currentMatch)
-        .sort({ updatedAt: -1, _id: -1 })
-        .limit(10)
-        .select("ticketNumber subject status priority updatedAt")
-        .lean(),
-    ]);
+  const [
+    activityTrend,
+    currentTotal,
+    actionableTotal,
+    sla,
+    recent,
+    performance,
+    csat,
+  ] = await Promise.all([
+    TicketActivity.aggregate<TrendCount>([
+      { $match: activityMatch },
+      { $group: { _id: dateTrunc(period), count: { $sum: 1 } } },
+      { $sort: { _id: 1 } },
+    ]),
+    Ticket.countDocuments(currentMatch),
+    Ticket.countDocuments({ ...currentMatch, status: { $in: actionable } }),
+    aggregateSla(scope, { from: period.from, to: period.to }),
+    Ticket.find(currentMatch)
+      .sort({ updatedAt: -1, _id: -1 })
+      .limit(10)
+      .select("ticketNumber subject status priority updatedAt")
+      .lean(),
+    role === "admin"
+      ? Ticket.aggregate<{
+          averageFirstResponseMs: number | null;
+          averageResolutionMs: number | null;
+          completedFirstResponses: number;
+          completedResolutions: number;
+        }>([
+          { $match: cohortMatch },
+          {
+            $group: {
+              _id: null,
+              averageFirstResponseMs: {
+                $avg: {
+                  $cond: [
+                    { $ne: ["$sla.firstResponseAt", null] },
+                    { $subtract: ["$sla.firstResponseAt", "$createdAt"] },
+                    "$$REMOVE",
+                  ],
+                },
+              },
+              averageResolutionMs: {
+                $avg: {
+                  $cond: [
+                    { $ne: ["$sla.resolutionCompletedAt", null] },
+                    { $subtract: ["$sla.resolutionCompletedAt", "$createdAt"] },
+                    "$$REMOVE",
+                  ],
+                },
+              },
+              completedFirstResponses: {
+                $sum: {
+                  $cond: [{ $ne: ["$sla.firstResponseAt", null] }, 1, 0],
+                },
+              },
+              completedResolutions: {
+                $sum: {
+                  $cond: [{ $ne: ["$sla.resolutionCompletedAt", null] }, 1, 0],
+                },
+              },
+            },
+          },
+        ])
+      : Promise.resolve([]),
+    role === "admin"
+      ? Feedback.aggregate<{
+          totalResponses: number;
+          averageRating: number;
+          positiveResponses: number;
+        }>([
+          {
+            $match: {
+              workspaceId: scope.workspaceId,
+              createdAt: { $gte: period.from, $lt: period.to },
+            },
+          },
+          {
+            $group: {
+              _id: null,
+              totalResponses: { $sum: 1 },
+              averageRating: { $avg: "$rating" },
+              positiveResponses: {
+                $sum: { $cond: [{ $gte: ["$rating", 4] }, 1, 0] },
+              },
+            },
+          },
+        ])
+      : Promise.resolve([]),
+  ]);
   const slaAttention =
     role === "agent"
       ? await Ticket.aggregate<{
@@ -371,6 +446,8 @@ export async function dashboardData(
         ])
       : undefined;
   const resolved = fillTrend(period, activityTrend);
+  const performanceValues = performance[0];
+  const csatValues = csat[0];
   return {
     period: {
       preset: period.preset,
@@ -402,6 +479,23 @@ export async function dashboardData(
       ...(role === "admin" ? { resolved } : { assignments: resolved }),
     },
     sla,
+    ...(role === "admin" && {
+      performance: {
+        averageFirstResponseMs:
+          performanceValues?.averageFirstResponseMs ?? null,
+        averageResolutionMs: performanceValues?.averageResolutionMs ?? null,
+        completedFirstResponses:
+          performanceValues?.completedFirstResponses ?? 0,
+        completedResolutions: performanceValues?.completedResolutions ?? 0,
+      },
+      csat: {
+        totalResponses: csatValues?.totalResponses ?? 0,
+        averageRating: csatValues?.averageRating ?? null,
+        positivePercentage: csatValues?.totalResponses
+          ? (csatValues.positiveResponses / csatValues.totalResponses) * 100
+          : null,
+      },
+    }),
     ...(role === "agent" ? { slaAttention } : {}),
     recentTickets: recent.map((ticket) => ({
       id: ticket._id,

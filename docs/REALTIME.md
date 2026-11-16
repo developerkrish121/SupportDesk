@@ -60,6 +60,12 @@ Socket.IO shares the existing Render web service, port, CORS origin, and
 credentials. No additional service or environment variable is required.
 WebSocket upgrades must reach the existing backend service.
 
+The backend and frontend deployments are reported as present, but a live
+multi-user Socket.IO smoke test has not been evidenced. Verify connection,
+reconnection, logout, reassignment, public-message delivery, internal-note
+privacy, notification refresh, and disconnected polling using the exact Render
+and Vercel production origins.
+
 Rooms and delivery are instance-local. The current configuration therefore
 supports the existing single backend instance only. Horizontal scaling would
 require sticky routing plus a tested shared Socket.IO adapter (for example,

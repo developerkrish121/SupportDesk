@@ -60,7 +60,7 @@ async function issueEmailToken(
   const expiresAt = new Date(
     Date.now() + (purpose === "password_reset" ? 60 : 24 * 60) * 60_000,
   );
-  await EmailToken.create({
+  const emailToken = await EmailToken.create({
     userId,
     workspaceId,
     purpose,
@@ -69,14 +69,19 @@ async function issueEmailToken(
   });
   const path = purpose === "password_reset" ? "reset-password" : "verify-email";
   const link = `${environment.APP_ORIGIN}/${path}?token=${encodeURIComponent(token)}`;
-  return sendMail(environment, {
-    to: email,
-    subject:
-      purpose === "password_reset"
-        ? "Reset your SupportDesk password"
-        : "Verify your SupportDesk email",
-    text: link,
-  });
+  try {
+    return await sendMail(environment, {
+      to: email,
+      subject:
+        purpose === "password_reset"
+          ? "Reset your SupportDesk password"
+          : "Verify your SupportDesk email",
+      text: link,
+    });
+  } catch (error) {
+    await EmailToken.deleteOne({ _id: emailToken._id });
+    throw error;
+  }
 }
 
 async function createSession(environment: Environment, userId: Types.ObjectId) {
@@ -127,7 +132,8 @@ export function authRouter(environment: Environment) {
       response.status(201).json({
         user: userDto(user),
         message: "Registration succeeded. Verify your email to continue.",
-        ...(mail.preview && { developmentPreview: mail.preview }),
+        ...(environment.NODE_ENV !== "production" &&
+          mail.preview && { developmentPreview: mail.preview }),
       });
     }),
   );
@@ -148,12 +154,26 @@ export function authRouter(environment: Environment) {
         throw new HttpError(404, "WORKSPACE_NOT_FOUND", "Workspace not found.");
       const email = normalizeEmail(data.email);
       let user = await User.findOne({ email }).select("+passwordHash");
-      if (user && !(await verifyPassword(user.passwordHash, data.password)))
-        throw new HttpError(
-          409,
-          "EMAIL_IN_USE",
-          "Sign in to use this existing account.",
-        );
+      if (user) {
+        if (
+          await Membership.exists({
+            userId: user._id,
+            role: { $in: ["admin", "agent"] },
+          })
+        )
+          throw new HttpError(
+            409,
+            "EMAIL_IN_USE",
+            "This email belongs to an existing staff account. Sign in instead.",
+          );
+        if (!(await verifyPassword(user.passwordHash, data.password)))
+          throw new HttpError(
+            409,
+            "EMAIL_IN_USE",
+            "Sign in to use this existing account.",
+          );
+      }
+      const createdUser = !user;
       user ??= await User.create({
         name: data.name,
         email,
@@ -171,15 +191,24 @@ export function authRouter(environment: Environment) {
           },
           { upsert: true },
         );
-      const mail = user.emailVerifiedAt
-        ? {}
-        : await issueEmailToken(
+      let mail: Awaited<ReturnType<typeof issueEmailToken>> | undefined;
+      if (!user.emailVerifiedAt)
+        try {
+          mail = await issueEmailToken(
             environment,
             user._id,
             email,
             "email_verification",
             workspace._id,
           );
+        } catch {
+          if (createdUser) await User.deleteOne({ _id: user._id });
+          throw new HttpError(
+            503,
+            "EMAIL_DELIVERY_FAILED",
+            "Verification email could not be sent. Please try again later.",
+          );
+        }
       response.status(201).json({
         user: userDto(user),
         workspace: {
@@ -190,7 +219,8 @@ export function authRouter(environment: Environment) {
         message: user.emailVerifiedAt
           ? "Customer access is ready."
           : "Verify your email to activate customer access.",
-        ...(mail.preview && { developmentPreview: mail.preview }),
+        ...(environment.NODE_ENV !== "production" &&
+          mail?.preview && { developmentPreview: mail.preview }),
       });
     }),
   );

@@ -36,6 +36,8 @@ const testEnvironment = parseEnvironment({
   ...process.env,
   NODE_ENV: "test",
   MONGODB_URI: uri.toString(),
+  EMAIL_PROVIDER_API_KEY: undefined,
+  EMAIL_FROM: undefined,
 });
 const productionEnvironment = parseEnvironment({
   ...process.env,

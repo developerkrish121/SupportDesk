@@ -297,5 +297,33 @@ describe("Phase 9 CSAT integration", { concurrency: false }, () => {
     assert.equal(list.status, 200);
     assert.equal(list.body.feedback.length, 1);
     assert.equal(list.body.pagination.total, 1);
+    const filtered = await admin.agent
+      .get(`/api/v1/workspaces/${workspace.id}/feedback`)
+      .query({
+        range: "30d",
+        search: "resolved support",
+        status: "Resolved",
+        category: ticket.categoryId.toString(),
+      });
+    assert.equal(filtered.status, 200);
+    assert.equal(filtered.body.feedback.length, 1);
+    assert.equal(filtered.body.feedback[0].ticket.status, "Resolved");
+    assert.equal(filtered.body.feedback[0].ticket.categoryId.name, "CSAT");
+    assert.equal(
+      (
+        await admin.agent
+          .get(`/api/v1/workspaces/${workspace.id}/feedback`)
+          .query({ range: "30d", search: "does-not-exist" })
+      ).body.pagination.total,
+      0,
+    );
+    assert.equal(
+      (
+        await admin.agent
+          .get(`/api/v1/workspaces/${workspace.id}/feedback`)
+          .query({ range: "30d", status: "Invalid" })
+      ).status,
+      400,
+    );
   });
 });

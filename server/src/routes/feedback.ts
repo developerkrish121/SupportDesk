@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { MongoServerError } from "mongodb";
+import { Types } from "mongoose";
 import { z } from "zod";
 import type { Environment } from "../config/env.js";
 import {
@@ -9,6 +10,7 @@ import {
 } from "../middleware/auth.js";
 import { Feedback } from "../models/feedback.js";
 import { Ticket } from "../models/ticket.js";
+import { statuses } from "../models/ticket.js";
 import { asyncRoute, HttpError, validate } from "../utils/http.js";
 import { bucketKeys, dashboardPeriod } from "../utils/dashboard-period.js";
 
@@ -176,22 +178,58 @@ export function feedbackRouter(environment: Environment) {
               .string()
               .regex(/^[a-f\d]{24}$/i)
               .optional(),
+            category: z
+              .string()
+              .regex(/^[a-f\d]{24}$/i)
+              .optional(),
+            status: z.enum(statuses).optional(),
+            search: z.string().trim().max(100).optional(),
           })
           .passthrough(),
         request.query,
       );
+      let ticketIds: Types.ObjectId[] | undefined;
+      if (query.category || query.status || query.search) {
+        const ticketFilter: Record<string, unknown> = {
+          workspaceId: request.membership!.workspaceId,
+          ...(query.category
+            ? { categoryId: new Types.ObjectId(query.category) }
+            : {}),
+          ...(query.status ? { status: query.status } : {}),
+        };
+        if (query.search) {
+          const escaped = query.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          ticketFilter.$or = [
+            { subject: { $regex: escaped, $options: "i" } },
+            ...(/^\d+$/.test(query.search)
+              ? [{ ticketNumber: Number(query.search) }]
+              : []),
+          ];
+        }
+        ticketIds = (await Ticket.find(ticketFilter).select("_id").lean()).map(
+          (ticket) => ticket._id,
+        );
+      }
       const filter = {
         workspaceId: request.membership!.workspaceId,
         createdAt: { $gte: period.from, $lt: period.to },
         ...(query.rating ? { rating: query.rating } : {}),
-        ...(query.ticketId ? { ticketId: query.ticketId } : {}),
+        ...(query.ticketId
+          ? { ticketId: query.ticketId }
+          : ticketIds
+            ? { ticketId: { $in: ticketIds } }
+            : {}),
       };
       const [items, total] = await Promise.all([
         Feedback.find(filter)
           .sort({ createdAt: -1 })
           .skip((query.page - 1) * query.limit)
           .limit(query.limit)
-          .populate("ticketId", "ticketNumber subject")
+          .populate({
+            path: "ticketId",
+            select: "ticketNumber subject status categoryId",
+            populate: { path: "categoryId", select: "name isActive" },
+          })
           .populate({
             path: "customerId",
             populate: { path: "userId", select: "name" },
