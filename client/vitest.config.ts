@@ -6,5 +6,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    fileParallelism: false,
+    maxWorkers: 1,
   },
 });

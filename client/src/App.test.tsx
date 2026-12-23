@@ -198,3 +198,43 @@ describe("authenticated route boundaries", () => {
     expect(window.location.pathname).toBe("/login");
   });
 });
+
+describe("route polish", () => {
+  it("renders a real 404 page without redirecting an unknown URL", async () => {
+    window.history.pushState({}, "", "/missing-page");
+    mocks.api.mockRejectedValue(new Error("Not authenticated"));
+    render(<App />);
+    expect(
+      screen.getByRole("heading", { name: "Page not found" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Return home" })).toHaveAttribute(
+      "href",
+      "/",
+    );
+    expect(window.location.pathname).toBe("/missing-page");
+    expect(document.title).toBe("Page not found | SupportDesk");
+  });
+
+  it("uses the workspace selector as the authenticated 404 recovery route", async () => {
+    window.history.pushState({}, "", "/still-missing");
+    mocks.api.mockResolvedValue(customerSession);
+    render(<App />);
+    expect(
+      await screen.findByRole("link", { name: "Go to your workspaces" }),
+    ).toHaveAttribute("href", "/app");
+  });
+
+  it("updates route metadata during client navigation", async () => {
+    const user = userEvent.setup();
+    window.history.pushState({}, "", "/");
+    render(<App />);
+    expect(document.title).toBe(
+      "SupportDesk | Secure customer support workspace",
+    );
+    await user.click(screen.getAllByRole("link", { name: "Sign in" }).at(0)!);
+    expect(
+      await screen.findByRole("heading", { name: "Welcome back" }),
+    ).toBeInTheDocument();
+    expect(document.title).toBe("Sign in | SupportDesk");
+  });
+});

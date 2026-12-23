@@ -112,6 +112,7 @@ function PublicNavigation() {
 }
 
 function PublicFooter() {
+  const year = new Date().getFullYear();
   return (
     <footer className="border-t border-slate-200 bg-white">
       <div className="mx-auto flex max-w-7xl flex-col gap-5 px-4 py-8 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
@@ -136,9 +137,10 @@ function PublicFooter() {
             Customer registration
           </Link>
         </nav>
-        <p className="text-xs text-slate-500">
-          Secure, workspace-scoped customer support.
-        </p>
+        <div className="text-xs leading-5 text-slate-500 sm:text-right">
+          <p>Secure, workspace-scoped customer support.</p>
+          <p>© {year} SupportDesk.</p>
+        </div>
       </div>
     </footer>
   );

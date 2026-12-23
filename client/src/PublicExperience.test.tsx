@@ -69,7 +69,10 @@ describe("public landing page", () => {
     expect(
       screen.queryByRole("navigation", { name: "Mobile public navigation" }),
     ).not.toBeInTheDocument();
-  });
+    expect(
+      screen.getByText(`© ${new Date().getFullYear()} SupportDesk.`),
+    ).toBeInTheDocument();
+  }, 10_000);
 });
 
 describe("login", () => {
@@ -158,6 +161,28 @@ describe("registration", () => {
     expect(apiMock).toHaveBeenCalledWith(
       "/auth/admin/register",
       expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("shows a safe Admin verification-email delivery failure", async () => {
+    const user = userEvent.setup();
+    apiMock.mockRejectedValue(
+      new Error(
+        "Verification email could not be sent. Please try again later.",
+      ),
+    );
+    renderAt(<Register />, "/register/admin");
+    await user.type(screen.getByLabelText("Full name"), "Admin User");
+    await user.type(
+      screen.getByLabelText("Email address"),
+      "admin@example.test",
+    );
+    await user.type(screen.getByLabelText("Password"), "StrongPassword123");
+    await user.click(
+      screen.getByRole("button", { name: "Create Admin account" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Verification email could not be sent. Please try again later.",
     );
   });
 

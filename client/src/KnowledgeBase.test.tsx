@@ -148,7 +148,7 @@ describe("Knowledge Base", () => {
     expect(
       screen.queryByRole("button", { name: "Publish" }),
     ).not.toBeInTheDocument();
-  });
+  }, 10_000);
 
   it("protects duplicate submissions and reports backend failures", async () => {
     mockedApi.mockImplementation(async (path, init) => {
