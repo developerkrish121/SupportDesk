@@ -15,6 +15,10 @@
     "lint": "eslint .",
     "typecheck": "npm run typecheck -w client && npm run typecheck -w server",
     "test": "npm run test -w client && npm run test -w server",
+    "test:e2e": "playwright test --config=playwright.config.ts",
+    "test:e2e:admin": "playwright test --config=playwright.admin.config.ts",
+    "test:e2e:ui": "playwright test --config=playwright.config.ts --ui",
+    "test:e2e:report": "playwright show-report",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
@@ -23,6 +27,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
+    "@playwright/test": "^1.66.1",
     "concurrently": "^9.2.1",
     "eslint": "^9.39.1",
     "eslint-plugin-react-hooks": "^7.0.1",
