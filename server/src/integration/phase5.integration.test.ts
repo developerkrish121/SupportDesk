@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import dotenv from "dotenv";
 import mongoose from "mongoose";
@@ -7,22 +8,13 @@ import { createApp } from "../app.js";
 import { parseEnvironment } from "../config/env.js";
 import { Category } from "../models/category.js";
 import { Feedback } from "../models/feedback.js";
-import { AuditEvent } from "../models/audit-event.js";
-import { EmailToken } from "../models/email-token.js";
-import { Invitation } from "../models/invitation.js";
 import { Membership } from "../models/membership.js";
-import { Message } from "../models/message.js";
-import { Notification } from "../models/notification.js";
-import { Session } from "../models/session.js";
-import { SlaEvent } from "../models/sla-event.js";
-import { SlaPolicy } from "../models/sla-policy.js";
-import { SlaProcessingFailure } from "../models/sla-processing-failure.js";
 import { TicketActivity } from "../models/ticket-activity.js";
-import { TicketCounter } from "../models/ticket-counter.js";
 import { Ticket } from "../models/ticket.js";
 import { User } from "../models/user.js";
 import { Workspace } from "../models/workspace.js";
 import { hashPassword } from "../utils/security.js";
+import { TestRunCleanup } from "./test-run-cleanup.js";
 
 dotenv.config({ path: ".env", quiet: true });
 dotenv.config({ path: ".env.test", override: true, quiet: true });
@@ -39,30 +31,10 @@ const environment = parseEnvironment({
 });
 const app = createApp(environment);
 const password = "StrongPassword123";
-
-async function cleanup() {
-  if (mongoose.connection.name !== "supportdesk_test")
-    throw new Error("Refusing cleanup outside supportdesk_test.");
-  await Promise.all([
-    AuditEvent.deleteMany({}),
-    Feedback.deleteMany({}),
-    SlaProcessingFailure.deleteMany({}),
-    SlaEvent.deleteMany({}),
-    SlaPolicy.deleteMany({}),
-    Notification.deleteMany({}),
-    Message.deleteMany({}),
-    TicketActivity.deleteMany({}),
-    Ticket.deleteMany({}),
-    TicketCounter.deleteMany({}),
-    Category.deleteMany({}),
-    Invitation.deleteMany({}),
-    Membership.deleteMany({}),
-    Workspace.deleteMany({}),
-    EmailToken.deleteMany({}),
-    Session.deleteMany({}),
-    User.deleteMany({}),
-  ]);
-}
+const runId = randomUUID().replaceAll("-", "").slice(0, 12);
+const runEmail = (identity: string) => `${identity}.${runId}@example.test`;
+const runSlug = (identity: string) => `${identity}-${runId}`;
+const cleanup = new TestRunCleanup("supportdesk_test");
 
 async function identity(
   email: string,
@@ -97,38 +69,39 @@ describe("Phase 5 dashboard integration", { concurrency: false }, () => {
   let fixtureCreatedAt: Date;
 
   before(async () => {
-    await mongoose.connect(uri.toString());
-    await cleanup();
+    await mongoose.connect(uri.toString(), { monitorCommands: true });
+    assert.equal(mongoose.connection.name, "supportdesk_test");
+    cleanup.attach(mongoose.connection.getClient());
     const owner = await User.create({
       name: "Owner",
-      email: "phase5-owner@example.test",
+      email: runEmail("phase5-owner"),
       passwordHash: await hashPassword(password),
       emailVerifiedAt: new Date(),
     });
     workspace = await Workspace.create({
       name: "Phase 5",
-      slug: "phase5",
+      slug: runSlug("phase5"),
       createdBy: owner._id,
     });
     emptyWorkspace = await Workspace.create({
       name: "Empty",
-      slug: "phase5-empty",
+      slug: runSlug("phase5-empty"),
       createdBy: owner._id,
     });
-    admin = await identity("phase5-admin@example.test", "admin", workspace._id);
+    admin = await identity(runEmail("phase5-admin"), "admin", workspace._id);
     emptyAdmin = await identity(
-      "phase5-empty-admin@example.test",
+      runEmail("phase5-empty-admin"),
       "admin",
       emptyWorkspace._id,
     );
-    agent = await identity("phase5-agent@example.test", "agent", workspace._id);
+    agent = await identity(runEmail("phase5-agent"), "agent", workspace._id);
     otherAgent = await identity(
-      "phase5-other-agent@example.test",
+      runEmail("phase5-other-agent"),
       "agent",
       workspace._id,
     );
     customer = await identity(
-      "phase5-customer@example.test",
+      runEmail("phase5-customer"),
       "customer",
       workspace._id,
     );
@@ -266,8 +239,15 @@ describe("Phase 5 dashboard integration", { concurrency: false }, () => {
   });
 
   after(async () => {
-    await cleanup();
-    await mongoose.disconnect();
+    try {
+      const database = mongoose.connection.db;
+      if (!database)
+        throw new Error("Test database connection is unavailable.");
+      await cleanup.cleanup(database);
+    } finally {
+      cleanup.detach();
+      await mongoose.disconnect();
+    }
   });
 
   it("enforces role and workspace isolation", async () => {

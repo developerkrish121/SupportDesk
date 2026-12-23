@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { createServer, type Server as HttpServer } from "node:http";
 import { after, before, describe, it } from "node:test";
 import dotenv from "dotenv";
@@ -9,12 +10,12 @@ import { createApp } from "../app.js";
 import { parseEnvironment } from "../config/env.js";
 import { Category } from "../models/category.js";
 import { Membership } from "../models/membership.js";
-import { Session } from "../models/session.js";
 import { Ticket } from "../models/ticket.js";
 import { User } from "../models/user.js";
 import { Workspace } from "../models/workspace.js";
 import { attachRealtime, closeRealtime } from "../realtime.js";
 import { hashPassword } from "../utils/security.js";
+import { TestRunCleanup } from "./test-run-cleanup.js";
 
 dotenv.config({ path: ".env", quiet: true });
 dotenv.config({ path: ".env.test", override: true, quiet: true });
@@ -30,6 +31,10 @@ const environment = parseEnvironment({
   MONGODB_URI: uri.toString(),
 });
 const password = "StrongPassword123";
+const runId = randomUUID().replaceAll("-", "").slice(0, 12);
+const runEmail = (identity: string) => `${identity}.${runId}@example.test`;
+const runSlug = (identity: string) => `${identity}-${runId}`;
+const cleanup = new TestRunCleanup("supportdesk_test");
 
 describe("Phase 10 real-time integration", { concurrency: false }, () => {
   let server: HttpServer;
@@ -101,26 +106,18 @@ describe("Phase 10 real-time integration", { concurrency: false }, () => {
   }
 
   before(async () => {
-    await mongoose.connect(uri.toString());
-    if (mongoose.connection.name !== "supportdesk_test")
-      throw new Error("Unsafe database.");
-    await Promise.all([
-      Ticket.deleteMany({}),
-      Category.deleteMany({}),
-      Membership.deleteMany({}),
-      Workspace.deleteMany({}),
-      Session.deleteMany({}),
-      User.deleteMany({}),
-    ]);
+    await mongoose.connect(uri.toString(), { monitorCommands: true });
+    assert.equal(mongoose.connection.name, "supportdesk_test");
+    cleanup.attach(mongoose.connection.getClient());
     const seed = await User.create({
       name: "Seed",
-      email: "phase10-seed@example.test",
+      email: runEmail("phase10-seed"),
       passwordHash: await hashPassword(password),
       emailVerifiedAt: new Date(),
     });
     workspace = await Workspace.create({
       name: "Phase 10",
-      slug: "phase10",
+      slug: runSlug("phase10"),
       createdBy: seed._id,
     });
     server = createServer(createApp(environment));
@@ -132,10 +129,10 @@ describe("Phase 10 real-time integration", { concurrency: false }, () => {
     if (!address || typeof address === "string")
       throw new Error("Test server failed to listen.");
     origin = `http://127.0.0.1:${address.port}`;
-    customer = await identity("phase10-customer@example.test", "customer");
-    otherCustomer = await identity("phase10-other@example.test", "customer");
-    agent = await identity("phase10-agent@example.test", "agent");
-    unassigned = await identity("phase10-unassigned@example.test", "agent");
+    customer = await identity(runEmail("phase10-customer"), "customer");
+    otherCustomer = await identity(runEmail("phase10-other"), "customer");
+    agent = await identity(runEmail("phase10-agent"), "agent");
+    unassigned = await identity(runEmail("phase10-unassigned"), "agent");
     const category = await Category.create({
       workspaceId: workspace._id,
       name: "Realtime",
@@ -156,17 +153,15 @@ describe("Phase 10 real-time integration", { concurrency: false }, () => {
     for (const socket of sockets) socket.disconnect();
     closeRealtime();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    if (mongoose.connection.name !== "supportdesk_test")
-      throw new Error("Unsafe cleanup.");
-    await Promise.all([
-      Ticket.deleteMany({}),
-      Category.deleteMany({}),
-      Membership.deleteMany({}),
-      Workspace.deleteMany({}),
-      Session.deleteMany({}),
-      User.deleteMany({}),
-    ]);
-    await mongoose.disconnect();
+    try {
+      const database = mongoose.connection.db;
+      if (!database)
+        throw new Error("Test database connection is unavailable.");
+      await cleanup.cleanup(database);
+    } finally {
+      cleanup.detach();
+      await mongoose.disconnect();
+    }
   });
 
   it("authenticates sessions and enforces ticket authorization and logout", async () => {

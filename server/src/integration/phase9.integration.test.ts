@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import dotenv from "dotenv";
 import mongoose from "mongoose";
@@ -8,12 +9,12 @@ import { parseEnvironment } from "../config/env.js";
 import { Category } from "../models/category.js";
 import { Feedback } from "../models/feedback.js";
 import { Membership } from "../models/membership.js";
-import { Session } from "../models/session.js";
 import { TicketActivity } from "../models/ticket-activity.js";
 import { Ticket } from "../models/ticket.js";
 import { User } from "../models/user.js";
 import { Workspace } from "../models/workspace.js";
 import { hashPassword } from "../utils/security.js";
+import { TestRunCleanup } from "./test-run-cleanup.js";
 dotenv.config({ path: ".env", quiet: true });
 dotenv.config({ path: ".env.test", override: true, quiet: true });
 if (
@@ -30,6 +31,10 @@ const environment = parseEnvironment({
 });
 const app = createApp(environment);
 const password = "StrongPassword123";
+const runId = randomUUID().replaceAll("-", "").slice(0, 12);
+const runEmail = (identity: string) => `${identity}.${runId}@example.test`;
+const runSlug = (identity: string) => `${identity}-${runId}`;
+const cleanup = new TestRunCleanup("supportdesk_test");
 async function identity(
   email: string,
   role: "admin" | "agent" | "customer",
@@ -66,54 +71,44 @@ describe("Phase 9 CSAT integration", { concurrency: false }, () => {
   let otherTicket: InstanceType<typeof Ticket>;
   let submittedRating: number;
   before(async () => {
-    await mongoose.connect(uri.toString());
-    if (mongoose.connection.name !== "supportdesk_test")
-      throw new Error("Unsafe database.");
-    await Promise.all([
-      Feedback.deleteMany({}),
-      TicketActivity.deleteMany({}),
-      Ticket.deleteMany({}),
-      Category.deleteMany({}),
-      Membership.deleteMany({}),
-      Workspace.deleteMany({}),
-      Session.deleteMany({}),
-      User.deleteMany({}),
-    ]);
+    await mongoose.connect(uri.toString(), { monitorCommands: true });
+    assert.equal(mongoose.connection.name, "supportdesk_test");
+    cleanup.attach(mongoose.connection.getClient());
     const seed = await User.create({
       name: "Seed",
-      email: "phase9-seed@example.test",
+      email: runEmail("phase9-seed"),
       passwordHash: await hashPassword(password),
       emailVerifiedAt: new Date(),
     });
     workspace = await Workspace.create({
       name: "Phase 9",
-      slug: "phase9",
+      slug: runSlug("phase9"),
       createdBy: seed._id,
     });
     otherWorkspace = await Workspace.create({
       name: "Other",
-      slug: "phase9-other",
+      slug: runSlug("phase9-other"),
       createdBy: seed._id,
     });
-    admin = await identity("phase9-admin@example.test", "admin", workspace._id);
-    agent = await identity("phase9-agent@example.test", "agent", workspace._id);
+    admin = await identity(runEmail("phase9-admin"), "admin", workspace._id);
+    agent = await identity(runEmail("phase9-agent"), "agent", workspace._id);
     unassigned = await identity(
-      "phase9-unassigned@example.test",
+      runEmail("phase9-unassigned"),
       "agent",
       workspace._id,
     );
     customer = await identity(
-      "phase9-customer@example.test",
+      runEmail("phase9-customer"),
       "customer",
       workspace._id,
     );
     otherCustomer = await identity(
-      "phase9-othercustomer@example.test",
+      runEmail("phase9-othercustomer"),
       "customer",
       workspace._id,
     );
     outsider = await identity(
-      "phase9-outsider@example.test",
+      runEmail("phase9-outsider"),
       "admin",
       otherWorkspace._id,
     );
@@ -143,19 +138,15 @@ describe("Phase 9 CSAT integration", { concurrency: false }, () => {
     });
   });
   after(async () => {
-    if (mongoose.connection.name !== "supportdesk_test")
-      throw new Error("Unsafe cleanup.");
-    await Promise.all([
-      Feedback.deleteMany({}),
-      TicketActivity.deleteMany({}),
-      Ticket.deleteMany({}),
-      Category.deleteMany({}),
-      Membership.deleteMany({}),
-      Workspace.deleteMany({}),
-      Session.deleteMany({}),
-      User.deleteMany({}),
-    ]);
-    await mongoose.disconnect();
+    try {
+      const database = mongoose.connection.db;
+      if (!database)
+        throw new Error("Test database connection is unavailable.");
+      await cleanup.cleanup(database);
+    } finally {
+      cleanup.detach();
+      await mongoose.disconnect();
+    }
   });
   const submit = (body: unknown, id = ticket.id) =>
     customer.agent

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import dotenv from "dotenv";
 import mongoose from "mongoose";
@@ -9,10 +10,10 @@ import { Article } from "../models/article.js";
 import { AuditEvent } from "../models/audit-event.js";
 import { KbCategory } from "../models/kb-category.js";
 import { Membership } from "../models/membership.js";
-import { Session } from "../models/session.js";
 import { User } from "../models/user.js";
 import { Workspace } from "../models/workspace.js";
 import { hashPassword } from "../utils/security.js";
+import { TestRunCleanup } from "./test-run-cleanup.js";
 
 dotenv.config({ path: ".env", quiet: true });
 dotenv.config({ path: ".env.test", override: true, quiet: true });
@@ -30,6 +31,10 @@ const environment = parseEnvironment({
 });
 const app = createApp(environment);
 const password = "StrongPassword123";
+const runId = randomUUID().replaceAll("-", "").slice(0, 12);
+const runEmail = (identity: string) => `${identity}.${runId}@example.test`;
+const runSlug = (identity: string) => `${identity}-${runId}`;
+const cleanup = new TestRunCleanup("supportdesk_test");
 
 async function identity(
   email: string,
@@ -74,69 +79,53 @@ describe("Phase 8 Knowledge Base integration", { concurrency: false }, () => {
   });
 
   before(async () => {
-    await mongoose.connect(uri.toString());
-    if (mongoose.connection.name !== "supportdesk_test")
-      throw new Error("Unsafe test database.");
-    await Promise.all([
-      Article.deleteMany({}),
-      KbCategory.deleteMany({}),
-      AuditEvent.deleteMany({}),
-      Membership.deleteMany({}),
-      Workspace.deleteMany({}),
-      Session.deleteMany({}),
-      User.deleteMany({}),
-    ]);
+    await mongoose.connect(uri.toString(), { monitorCommands: true });
+    assert.equal(mongoose.connection.name, "supportdesk_test");
+    cleanup.attach(mongoose.connection.getClient());
     const seed = await User.create({
       name: "Seed",
-      email: "phase8-seed@example.test",
+      email: runEmail("phase8-seed"),
       passwordHash: await hashPassword(password),
       emailVerifiedAt: new Date(),
     });
     workspace = await Workspace.create({
       name: "Phase 8",
-      slug: "phase8",
+      slug: runSlug("phase8"),
       createdBy: seed._id,
     });
     otherWorkspace = await Workspace.create({
       name: "Other",
-      slug: "phase8-other",
+      slug: runSlug("phase8-other"),
       createdBy: seed._id,
     });
-    admin = await identity("phase8-admin@example.test", "admin", workspace._id);
-    author = await identity(
-      "phase8-author@example.test",
-      "agent",
-      workspace._id,
-    );
+    admin = await identity(runEmail("phase8-admin"), "admin", workspace._id);
+    author = await identity(runEmail("phase8-author"), "agent", workspace._id);
     otherAgent = await identity(
-      "phase8-agent@example.test",
+      runEmail("phase8-agent"),
       "agent",
       workspace._id,
     );
     customer = await identity(
-      "phase8-customer@example.test",
+      runEmail("phase8-customer"),
       "customer",
       workspace._id,
     );
     outsider = await identity(
-      "phase8-outsider@example.test",
+      runEmail("phase8-outsider"),
       "admin",
       otherWorkspace._id,
     );
   });
   after(async () => {
-    if (mongoose.connection.name !== "supportdesk_test")
-      throw new Error("Unsafe cleanup database.");
-    await Promise.all([
-      Article.deleteMany({}),
-      KbCategory.deleteMany({}),
-      AuditEvent.deleteMany({}),
-      Membership.deleteMany({}),
-      Workspace.deleteMany({}),
-      Session.deleteMany({}),
-      User.deleteMany({}),
-    ]);
-    await mongoose.disconnect();
+    try {
+      const database = mongoose.connection.db;
+      if (!database)
+        throw new Error("Test database connection is unavailable.");
+      await cleanup.cleanup(database);
+    } finally {
+      cleanup.detach();
+      await mongoose.disconnect();
+    }
   });
 
   it("enforces Admin-only independent category management", async () => {

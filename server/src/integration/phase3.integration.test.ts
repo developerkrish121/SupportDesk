@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import dotenv from "dotenv";
 import mongoose from "mongoose";
@@ -6,22 +7,15 @@ import request from "supertest";
 import { createApp } from "../app.js";
 import { parseEnvironment } from "../config/env.js";
 import { Category } from "../models/category.js";
-import { AuditEvent } from "../models/audit-event.js";
-import { EmailToken } from "../models/email-token.js";
-import { Invitation } from "../models/invitation.js";
 import { Membership } from "../models/membership.js";
 import { Message } from "../models/message.js";
 import { Notification } from "../models/notification.js";
-import { Session } from "../models/session.js";
-import { SlaEvent } from "../models/sla-event.js";
-import { SlaPolicy } from "../models/sla-policy.js";
-import { SlaProcessingFailure } from "../models/sla-processing-failure.js";
 import { TicketActivity } from "../models/ticket-activity.js";
-import { TicketCounter } from "../models/ticket-counter.js";
 import { Ticket } from "../models/ticket.js";
 import { User } from "../models/user.js";
 import { Workspace } from "../models/workspace.js";
 import { hashPassword } from "../utils/security.js";
+import { TestRunCleanup } from "./test-run-cleanup.js";
 
 dotenv.config({ path: ".env", quiet: true });
 dotenv.config({ path: ".env.test", override: true, quiet: true });
@@ -38,29 +32,10 @@ const environment = parseEnvironment({
 });
 const app = createApp(environment);
 const password = "StrongPassword123";
-
-async function cleanup() {
-  if (mongoose.connection.name !== "supportdesk_test")
-    throw new Error("Refusing cleanup outside supportdesk_test.");
-  await Promise.all([
-    AuditEvent.deleteMany({}),
-    SlaProcessingFailure.deleteMany({}),
-    SlaEvent.deleteMany({}),
-    SlaPolicy.deleteMany({}),
-    Notification.deleteMany({}),
-    Message.deleteMany({}),
-    TicketActivity.deleteMany({}),
-    Ticket.deleteMany({}),
-    TicketCounter.deleteMany({}),
-    Category.deleteMany({}),
-    Invitation.deleteMany({}),
-    Membership.deleteMany({}),
-    Workspace.deleteMany({}),
-    EmailToken.deleteMany({}),
-    Session.deleteMany({}),
-    User.deleteMany({}),
-  ]);
-}
+const runId = randomUUID().replaceAll("-", "").slice(0, 12);
+const runEmail = (identity: string) => `${identity}.${runId}@example.test`;
+const runSlug = (identity: string) => `${identity}-${runId}`;
+const cleanup = new TestRunCleanup("supportdesk_test");
 
 async function identity(
   email: string,
@@ -96,33 +71,34 @@ describe("Phase 3 conversation integration", { concurrency: false }, () => {
   let ticket: InstanceType<typeof Ticket>;
 
   before(async () => {
-    await mongoose.connect(uri.toString());
-    await cleanup();
+    await mongoose.connect(uri.toString(), { monitorCommands: true });
+    assert.equal(mongoose.connection.name, "supportdesk_test");
+    cleanup.attach(mongoose.connection.getClient());
     const owner = await User.create({
       name: "Owner",
-      email: "phase3-owner@example.test",
+      email: runEmail("phase3-owner"),
       passwordHash: await hashPassword(password),
       emailVerifiedAt: new Date(),
     });
     workspace = await Workspace.create({
       name: "Phase 3",
-      slug: "phase3",
+      slug: runSlug("phase3"),
       createdBy: owner._id,
     });
-    admin = await identity("phase3-admin@example.test", "admin", workspace._id);
-    agent = await identity("phase3-agent@example.test", "agent", workspace._id);
+    admin = await identity(runEmail("phase3-admin"), "admin", workspace._id);
+    agent = await identity(runEmail("phase3-agent"), "agent", workspace._id);
     otherAgent = await identity(
-      "phase3-other-agent@example.test",
+      runEmail("phase3-other-agent"),
       "agent",
       workspace._id,
     );
     customer = await identity(
-      "phase3-customer@example.test",
+      runEmail("phase3-customer"),
       "customer",
       workspace._id,
     );
     otherCustomer = await identity(
-      "phase3-other-customer@example.test",
+      runEmail("phase3-other-customer"),
       "customer",
       workspace._id,
     );
@@ -143,8 +119,15 @@ describe("Phase 3 conversation integration", { concurrency: false }, () => {
   });
 
   after(async () => {
-    await cleanup();
-    await mongoose.disconnect();
+    try {
+      const database = mongoose.connection.db;
+      if (!database)
+        throw new Error("Test database connection is unavailable.");
+      await cleanup.cleanup(database);
+    } finally {
+      cleanup.detach();
+      await mongoose.disconnect();
+    }
   });
 
   const send = (
@@ -387,12 +370,13 @@ describe("Phase 3 conversation integration", { concurrency: false }, () => {
     );
     assert.equal(
       await Notification.countDocuments({
+        workspaceId: workspace._id,
         recipientId: {
           $in: [admin.user._id, agent.user._id, customer.user._id],
         },
         messageId: { $exists: true },
       }),
-      await Notification.countDocuments({}),
+      await Notification.countDocuments({ workspaceId: workspace._id }),
     );
   });
 });

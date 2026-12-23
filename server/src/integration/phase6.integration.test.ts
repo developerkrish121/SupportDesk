@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import dotenv from "dotenv";
 import mongoose from "mongoose";
@@ -6,22 +7,9 @@ import request from "supertest";
 import { createApp } from "../app.js";
 import { parseEnvironment } from "../config/env.js";
 import { AuditEvent } from "../models/audit-event.js";
-import { Category } from "../models/category.js";
-import { EmailToken } from "../models/email-token.js";
-import { Invitation } from "../models/invitation.js";
-import { Membership } from "../models/membership.js";
-import { Message } from "../models/message.js";
-import { Notification } from "../models/notification.js";
-import { Session } from "../models/session.js";
-import { SlaEvent } from "../models/sla-event.js";
-import { SlaPolicy } from "../models/sla-policy.js";
-import { SlaProcessingFailure } from "../models/sla-processing-failure.js";
-import { TicketActivity } from "../models/ticket-activity.js";
-import { TicketCounter } from "../models/ticket-counter.js";
-import { Ticket } from "../models/ticket.js";
 import { User } from "../models/user.js";
-import { Workspace } from "../models/workspace.js";
 import { hashPassword } from "../utils/security.js";
+import { TestRunCleanup } from "./test-run-cleanup.js";
 
 dotenv.config({ path: ".env", quiet: true });
 dotenv.config({ path: ".env.test", override: true, quiet: true });
@@ -54,29 +42,10 @@ const productionEnvironment = parseEnvironment({
 const testApp = createApp(testEnvironment);
 const productionApp = createApp(productionEnvironment);
 const password = "StrongPassword123";
-
-async function cleanup() {
-  if (mongoose.connection.name !== "supportdesk_test")
-    throw new Error("Refusing cleanup outside supportdesk_test.");
-  await Promise.all([
-    AuditEvent.deleteMany({}),
-    SlaProcessingFailure.deleteMany({}),
-    SlaEvent.deleteMany({}),
-    SlaPolicy.deleteMany({}),
-    Notification.deleteMany({}),
-    Message.deleteMany({}),
-    TicketActivity.deleteMany({}),
-    Ticket.deleteMany({}),
-    TicketCounter.deleteMany({}),
-    Category.deleteMany({}),
-    Invitation.deleteMany({}),
-    Membership.deleteMany({}),
-    Workspace.deleteMany({}),
-    EmailToken.deleteMany({}),
-    Session.deleteMany({}),
-    User.deleteMany({}),
-  ]);
-}
+const runId = randomUUID().replaceAll("-", "").slice(0, 12);
+const runEmail = (identity: string) => `${identity}.${runId}@example.test`;
+const runSlug = (identity: string) => `${identity}-${runId}`;
+const cleanup = new TestRunCleanup("supportdesk_test");
 
 const targets = Object.fromEntries(
   ["Low", "Medium", "High", "Urgent"].map((priority) => [
@@ -95,11 +64,12 @@ describe(
     let workspaceId: string;
 
     before(async () => {
-      await mongoose.connect(uri.toString());
-      await cleanup();
+      await mongoose.connect(uri.toString(), { monitorCommands: true });
+      assert.equal(mongoose.connection.name, "supportdesk_test");
+      cleanup.attach(mongoose.connection.getClient());
       admin = await User.create({
         name: "Phase 6 Admin",
-        email: "phase6-admin@example.test",
+        email: runEmail("phase6-admin"),
         passwordHash: await hashPassword(password),
         emailVerifiedAt: new Date(),
       });
@@ -111,8 +81,15 @@ describe(
     });
 
     after(async () => {
-      await cleanup();
-      await mongoose.disconnect();
+      try {
+        const database = mongoose.connection.db;
+        if (!database)
+          throw new Error("Test database connection is unavailable.");
+        await cleanup.cleanup(database);
+      } finally {
+        cleanup.detach();
+        await mongoose.disconnect();
+      }
     });
 
     it("sets secure cross-site production cookies", async () => {
@@ -140,14 +117,14 @@ describe(
         (
           await testAgent
             .post("/api/v1/workspaces")
-            .send({ name: "Blocked", slug: "phase6-blocked" })
+            .send({ name: "Blocked", slug: runSlug("phase6-blocked") })
         ).status,
         403,
       );
       const created = await testAgent
         .post("/api/v1/workspaces")
         .set("X-CSRF-Token", csrf)
-        .send({ name: "Phase 6", slug: "phase6" });
+        .send({ name: "Phase 6", slug: runSlug("phase6") });
       assert.equal(created.status, 201);
       workspaceId = created.body.workspace.id;
       const policy = await testAgent
@@ -164,7 +141,7 @@ describe(
       const invitation = await testAgent
         .post(`/api/v1/workspaces/${workspaceId}/invitations`)
         .set("X-CSRF-Token", csrf)
-        .send({ email: "phase6-agent@example.test" });
+        .send({ email: runEmail("phase6-agent") });
       assert.equal(invitation.status, 201);
       const events = await AuditEvent.find({ workspaceId }).lean();
       assert.deepEqual(

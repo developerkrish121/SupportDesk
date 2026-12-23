@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import dotenv from "dotenv";
 import mongoose from "mongoose";
@@ -6,22 +7,13 @@ import request from "supertest";
 import { createApp } from "../app.js";
 import { parseEnvironment } from "../config/env.js";
 import { EmailToken } from "../models/email-token.js";
-import { Category } from "../models/category.js";
-import { AuditEvent } from "../models/audit-event.js";
 import { Invitation } from "../models/invitation.js";
 import { Membership } from "../models/membership.js";
-import { Message } from "../models/message.js";
-import { Notification } from "../models/notification.js";
 import { Session } from "../models/session.js";
-import { SlaEvent } from "../models/sla-event.js";
-import { SlaPolicy } from "../models/sla-policy.js";
-import { SlaProcessingFailure } from "../models/sla-processing-failure.js";
-import { TicketActivity } from "../models/ticket-activity.js";
-import { TicketCounter } from "../models/ticket-counter.js";
-import { Ticket } from "../models/ticket.js";
 import { User } from "../models/user.js";
 import { Workspace } from "../models/workspace.js";
 import { hashPassword, hashToken } from "../utils/security.js";
+import { TestRunCleanup } from "./test-run-cleanup.js";
 
 dotenv.config({ path: ".env", quiet: true });
 dotenv.config({ path: ".env.test", override: true, quiet: true });
@@ -66,35 +58,15 @@ const productionApp = createApp(
   }),
 );
 const password = "StrongPassword123";
+const runId = randomUUID().replaceAll("-", "").slice(0, 12);
+const runEmail = (identity: string) => `${identity}.${runId}@example.test`;
+const runSlug = (identity: string) => `${identity}-${runId}`;
+const cleanup = new TestRunCleanup(requiredDatabase);
 
 function tokenFromPreview(preview: string): string {
   const token = new URL(preview).searchParams.get("token");
   if (!token) throw new Error("Development preview did not contain a token.");
   return token;
-}
-
-async function cleanup(): Promise<void> {
-  if (mongoose.connection.name !== "supportdesk_test") {
-    throw new Error("Refusing cleanup outside supportdesk_test.");
-  }
-  await Promise.all([
-    AuditEvent.deleteMany({}),
-    SlaProcessingFailure.deleteMany({}),
-    SlaEvent.deleteMany({}),
-    SlaPolicy.deleteMany({}),
-    Notification.deleteMany({}),
-    Message.deleteMany({}),
-    TicketActivity.deleteMany({}),
-    Ticket.deleteMany({}),
-    TicketCounter.deleteMany({}),
-    Category.deleteMany({}),
-    Invitation.deleteMany({}),
-    Membership.deleteMany({}),
-    Workspace.deleteMany({}),
-    EmailToken.deleteMany({}),
-    Session.deleteMany({}),
-    User.deleteMany({}),
-  ]);
 }
 
 async function register(email: string) {
@@ -136,26 +108,34 @@ async function createWorkspace(
 
 describe("Phase 1 database integration", { concurrency: false }, () => {
   before(async () => {
-    await mongoose.connect(testUri.toString());
+    await mongoose.connect(testUri.toString(), { monitorCommands: true });
     assert.equal(mongoose.connection.name, "supportdesk_test");
-    await cleanup();
+    cleanup.attach(mongoose.connection.getClient());
   });
 
   after(async () => {
-    await cleanup();
-    await mongoose.disconnect();
+    try {
+      const database = mongoose.connection.db;
+      if (!database)
+        throw new Error("Test database connection is unavailable.");
+      await cleanup.cleanup(database);
+    } finally {
+      cleanup.detach();
+      await mongoose.disconnect();
+    }
   });
 
   it("registers a user and rejects duplicate email and invalid credentials", async () => {
-    const response = await register("auth@example.test");
+    const email = runEmail("auth");
+    const response = await register(email);
     assert.equal(response.status, 201);
-    assert.equal(await User.countDocuments({ email: "auth@example.test" }), 1);
-    assert.equal((await register("AUTH@example.test")).status, 409);
+    assert.equal(await User.countDocuments({ email }), 1);
+    assert.equal((await register(email.toUpperCase())).status, 409);
     assert.equal(
       (
         await request(app)
           .post("/api/v1/auth/login")
-          .send({ email: "auth@example.test", password: "WrongPassword123" })
+          .send({ email, password: "WrongPassword123" })
       ).status,
       401,
     );
@@ -163,7 +143,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
 
   it("verifies email exactly once and rejects expired tokens", async () => {
     const authToken = tokenFromPreview(
-      (await register("verification@example.test")).body.developmentPreview,
+      (await register(runEmail("verification"))).body.developmentPreview,
     );
     assert.equal(
       (
@@ -183,7 +163,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     );
 
     const expiredToken = tokenFromPreview(
-      (await register("expired-verification@example.test")).body
+      (await register(runEmail("expired-verification"))).body
         .developmentPreview,
     );
     await EmailToken.updateOne(
@@ -201,8 +181,9 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
   });
 
   it("creates, validates, expires, logs out, and revokes sessions", async () => {
-    await verifyRegistration("session@example.test");
-    const active = await login("session@example.test");
+    const email = runEmail("session");
+    await verifyRegistration(email);
+    const active = await login(email);
     assert.equal((await active.agent.get("/api/v1/auth/session")).status, 200);
     assert.equal(
       (
@@ -214,8 +195,8 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     );
     assert.equal((await active.agent.get("/api/v1/auth/session")).status, 401);
 
-    const expired = await login("session@example.test");
-    const user = await User.findOne({ email: "session@example.test" }).orFail();
+    const expired = await login(email);
+    const user = await User.findOne({ email }).orFail();
     await Session.updateMany(
       { userId: user._id, revokedAt: null },
       { expiresAt: new Date(0) },
@@ -224,21 +205,23 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
   });
 
   it("requires valid CSRF and creates workspace with one admin membership", async () => {
-    await verifyRegistration("admin-a@example.test");
-    const admin = await login("admin-a@example.test");
+    const email = runEmail("admin-a");
+    await verifyRegistration(email);
+    const admin = await login(email);
     assert.equal(
       (
         await admin.agent
           .post("/api/v1/workspaces")
           .set("X-CSRF-Token", "invalid")
-          .send({ name: "Rejected", slug: "rejected" })
+          .send({ name: "Rejected", slug: runSlug("rejected") })
       ).status,
       403,
     );
+    const workspaceSlug = runSlug("workspace-a");
     const created = await createWorkspace(
       admin.agent,
       admin.csrf,
-      "workspace-a",
+      workspaceSlug,
     );
     assert.equal(created.status, 201);
     assert.equal(created.body.membership.role, "admin");
@@ -250,36 +233,37 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
       1,
     );
     assert.equal(
-      (await createWorkspace(admin.agent, admin.csrf, "workspace-a")).status,
+      (await createWorkspace(admin.agent, admin.csrf, workspaceSlug)).status,
       409,
     );
   });
 
   it("prevents unverified workspace creation", async () => {
-    await register("unverified@example.test");
-    const user = await login("unverified@example.test");
+    const email = runEmail("unverified");
+    await register(email);
+    const user = await login(email);
     assert.equal(
-      (await createWorkspace(user.agent, user.csrf, "unverified-workspace"))
+      (await createWorkspace(user.agent, user.csrf, runSlug("unverified")))
         .status,
       403,
     );
   });
 
   it("registers and verifies a Customer only in the selected workspace", async () => {
+    const workspaceSlug = runSlug("workspace-a");
+    const email = runEmail("customer-registration");
     const registration = await request(app)
       .post("/api/v1/auth/customer/register")
       .send({
-        workspaceSlug: "workspace-a",
+        workspaceSlug,
         name: "Customer Registration",
-        email: "customer-registration@example.test",
+        email,
         password,
       });
     assert.equal(registration.status, 201);
-    assert.equal(registration.body.workspace.slug, "workspace-a");
+    assert.equal(registration.body.workspace.slug, workspaceSlug);
     assert.equal(typeof registration.body.developmentPreview, "string");
-    const user = await User.findOne({
-      email: "customer-registration@example.test",
-    }).orFail();
+    const user = await User.findOne({ email }).orFail();
     assert.equal(await Membership.countDocuments({ userId: user._id }), 0);
     const token = tokenFromPreview(registration.body.developmentPreview);
     assert.equal(
@@ -306,14 +290,14 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
       globalThis.fetch = originalFetch;
     });
     globalThis.fetch = async () => new Response(null, { status: 403 });
-    const email = "delivery-failure@example.test";
+    const email = runEmail("delivery-failure");
     const tokenCount = await EmailToken.countDocuments({
       purpose: "email_verification",
     });
     const response = await request(providerApp)
       .post("/api/v1/auth/customer/register")
       .send({
-        workspaceSlug: "workspace-a",
+        workspaceSlug: runSlug("workspace-a"),
         name: "Delivery Failure",
         email,
         password,
@@ -327,11 +311,155 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     );
   });
 
+  it("returns a safe delivery error and rolls back a partial Admin", async (context) => {
+    const originalFetch = globalThis.fetch;
+    context.after(() => {
+      globalThis.fetch = originalFetch;
+    });
+    globalThis.fetch = async () => new Response(null, { status: 403 });
+    const email = runEmail("admin-delivery-failure");
+    const tokenCount = await EmailToken.countDocuments({
+      purpose: "email_verification",
+    });
+    const response = await request(providerApp)
+      .post("/api/v1/auth/admin/register")
+      .send({
+        name: "Admin Delivery Failure",
+        email,
+        password,
+      });
+    assert.equal(response.status, 503);
+    assert.equal(response.body.error.code, "EMAIL_DELIVERY_FAILED");
+    assert.equal(
+      response.body.error.message,
+      "Verification email could not be sent. Please try again later.",
+    );
+    assert.equal(await User.countDocuments({ email }), 0);
+    assert.equal(
+      await EmailToken.countDocuments({ purpose: "email_verification" }),
+      tokenCount,
+    );
+  });
+
+  it("preserves the previous verification token when resend delivery fails", async (context) => {
+    const originalFetch = globalThis.fetch;
+    context.after(() => {
+      globalThis.fetch = originalFetch;
+    });
+    const email = runEmail("resend-delivery-failure");
+    const registration = await register(email);
+    const originalToken = tokenFromPreview(
+      registration.body.developmentPreview,
+    );
+    globalThis.fetch = async () => new Response(null, { status: 503 });
+
+    const resend = await request(providerApp)
+      .post("/api/v1/auth/email/resend")
+      .send({ email });
+
+    assert.equal(resend.status, 200);
+    assert.equal(
+      resend.body.message,
+      "If the account is eligible, a verification message has been sent.",
+    );
+    assert.equal(resend.body.developmentPreview, undefined);
+    assert.equal(
+      (
+        await request(app)
+          .post("/api/v1/auth/email/verify")
+          .send({ token: originalToken })
+      ).status,
+      200,
+    );
+  });
+
+  it("atomically replaces verification tokens after resend delivery succeeds", async () => {
+    const email = runEmail("successful-token-replacement");
+    const registration = await register(email);
+    const originalToken = tokenFromPreview(
+      registration.body.developmentPreview,
+    );
+    const resend = await request(app)
+      .post("/api/v1/auth/email/resend")
+      .send({ email });
+    const replacementToken = tokenFromPreview(resend.body.developmentPreview);
+
+    assert.equal(
+      (
+        await request(app)
+          .post("/api/v1/auth/email/verify")
+          .send({ token: originalToken })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await request(app)
+          .post("/api/v1/auth/email/verify")
+          .send({ token: replacementToken })
+      ).status,
+      200,
+    );
+  });
+
+  it("keeps forgot-password responses identical during provider failure", async (context) => {
+    const originalFetch = globalThis.fetch;
+    context.after(() => {
+      globalThis.fetch = originalFetch;
+    });
+    globalThis.fetch = async () => new Response(null, { status: 503 });
+
+    const existing = await request(providerApp)
+      .post("/api/v1/auth/password/forgot")
+      .send({ email: runEmail("admin-a") });
+    const missing = await request(providerApp)
+      .post("/api/v1/auth/password/forgot")
+      .send({ email: runEmail("missing-password-account") });
+
+    assert.equal(existing.status, 200);
+    assert.equal(missing.status, 200);
+    assert.deepEqual(existing.body, missing.body);
+    assert.equal(existing.body.developmentPreview, undefined);
+  });
+
+  it("maps invitation provider failures to a safe actionable response", async (context) => {
+    const originalFetch = globalThis.fetch;
+    context.after(() => {
+      globalThis.fetch = originalFetch;
+    });
+    globalThis.fetch = async () => new Response(null, { status: 503 });
+    const workspace = await Workspace.findOne({
+      slug: runSlug("workspace-a"),
+    }).orFail();
+    const admin = request.agent(providerApp);
+    const loginResponse = await admin
+      .post("/api/v1/auth/login")
+      .send({ email: runEmail("admin-a"), password });
+
+    const response = await admin
+      .post(`/api/v1/workspaces/${workspace.id}/invitations`)
+      .set("X-CSRF-Token", loginResponse.body.csrfToken)
+      .send({ email: runEmail("failed-invitation-delivery") });
+
+    assert.equal(response.status, 503);
+    assert.deepEqual(response.body.error, {
+      code: "EMAIL_DELIVERY_FAILED",
+      message: "Invitation email could not be sent. Please try again later.",
+    });
+    const invitation = await Invitation.findOne({
+      workspaceId: workspace._id,
+      email: runEmail("failed-invitation-delivery"),
+    }).orFail();
+    assert.ok(invitation.revokedAt);
+  });
+
   it("rejects existing Admin and Agent identities as Customer registrations", async () => {
-    const workspace = await Workspace.findOne({ slug: "workspace-a" }).orFail();
+    const workspaceSlug = runSlug("workspace-a");
+    const workspace = await Workspace.findOne({ slug: workspaceSlug }).orFail();
+    const agentEmail = runEmail("existing-agent");
     const agent = await User.create({
       name: "Existing Agent",
-      email: "existing-agent@example.test",
+      email: agentEmail,
       passwordHash: await hashPassword(password),
       emailVerifiedAt: new Date(),
     });
@@ -340,11 +468,11 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
       userId: agent._id,
       role: "agent",
     });
-    for (const email of ["admin-a@example.test", agent.email]) {
+    for (const email of [runEmail("admin-a"), agent.email]) {
       const response = await request(app)
         .post("/api/v1/auth/customer/register")
         .send({
-          workspaceSlug: "workspace-a",
+          workspaceSlug,
           name: "Duplicate Staff",
           email,
           password,
@@ -355,12 +483,13 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
   });
 
   it("resets passwords and revokes every existing session", async () => {
-    await verifyRegistration("reset@example.test");
-    const first = await login("reset@example.test");
-    const second = await login("reset@example.test");
+    const email = runEmail("reset");
+    await verifyRegistration(email);
+    const first = await login(email);
+    const second = await login(email);
     const forgot = await request(app)
       .post("/api/v1/auth/password/forgot")
-      .send({ email: "reset@example.test" });
+      .send({ email });
     const resetToken = tokenFromPreview(forgot.body.developmentPreview);
     const reset = await request(app)
       .post("/api/v1/auth/password/reset")
@@ -369,35 +498,33 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     assert.equal((await first.agent.get("/api/v1/auth/session")).status, 401);
     assert.equal((await second.agent.get("/api/v1/auth/session")).status, 401);
     assert.equal(
-      (
-        await request(app)
-          .post("/api/v1/auth/login")
-          .send({ email: "reset@example.test", password })
-      ).status,
+      (await request(app).post("/api/v1/auth/login").send({ email, password }))
+        .status,
       401,
     );
     assert.equal(
-      (await login("reset@example.test", "NewStrongPassword456")).agent
-        ? true
-        : false,
+      (await login(email, "NewStrongPassword456")).agent ? true : false,
       true,
     );
   });
 
   it("enforces invitation authorization, email matching, expiry, reuse, and membership uniqueness", async () => {
+    const workspaceSlug = runSlug("workspace-a");
     const workspaceA = await Workspace.findOne({
-      slug: "workspace-a",
+      slug: workspaceSlug,
     }).orFail();
-    const admin = await login("admin-a@example.test");
+    const admin = await login(runEmail("admin-a"));
 
-    await verifyRegistration("outsider@example.test");
-    const outsider = await login("outsider@example.test");
+    const outsiderEmail = runEmail("outsider");
+    const agentEmail = runEmail("agent");
+    await verifyRegistration(outsiderEmail);
+    const outsider = await login(outsiderEmail);
     assert.equal(
       (
         await outsider.agent
           .post(`/api/v1/workspaces/${workspaceA.id}/invitations`)
           .set("X-CSRF-Token", outsider.csrf)
-          .send({ email: "agent@example.test" })
+          .send({ email: agentEmail })
       ).status,
       403,
     );
@@ -405,7 +532,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     const invitation = await admin.agent
       .post(`/api/v1/workspaces/${workspaceA.id}/invitations`)
       .set("X-CSRF-Token", admin.csrf)
-      .send({ email: "agent@example.test" });
+      .send({ email: agentEmail });
     assert.equal(invitation.status, 201);
     assert.equal(invitation.body.emailDelivery, "preview");
     const invitationToken = tokenFromPreview(
@@ -437,7 +564,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
       400,
     );
 
-    const agent = await User.findOne({ email: "agent@example.test" }).orFail();
+    const agent = await User.findOne({ email: agentEmail }).orFail();
     assert.equal(
       await Membership.countDocuments({
         workspaceId: workspaceA._id,
@@ -448,7 +575,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     const secondInvite = await admin.agent
       .post(`/api/v1/workspaces/${workspaceA.id}/invitations`)
       .set("X-CSRF-Token", admin.csrf)
-      .send({ email: "agent@example.test" });
+      .send({ email: agentEmail });
     assert.equal(secondInvite.status, 409);
     assert.equal(
       await Membership.countDocuments({
@@ -461,7 +588,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     const expiredInvite = await admin.agent
       .post(`/api/v1/workspaces/${workspaceA.id}/invitations`)
       .set("X-CSRF-Token", admin.csrf)
-      .send({ email: "expired-agent@example.test" });
+      .send({ email: runEmail("expired-agent") });
     const expiredToken = tokenFromPreview(
       expiredInvite.body.developmentPreview,
     );
@@ -488,9 +615,9 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     const response = await request(productionApp)
       .post("/api/v1/auth/customer/register")
       .send({
-        workspaceSlug: "workspace-a",
+        workspaceSlug: runSlug("workspace-a"),
         name: "Production Customer",
-        email: "production-customer@example.test",
+        email: runEmail("production-customer"),
         password,
       });
     assert.equal(response.status, 201);
@@ -498,13 +625,14 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
   });
 
   it("manages workspace settings, staff roles, removal, and invitation lifecycle safely", async () => {
-    const workspace = await Workspace.findOne({ slug: "workspace-a" }).orFail();
-    const admin = await login("admin-a@example.test");
+    const workspaceSlug = runSlug("workspace-a");
+    const workspace = await Workspace.findOne({ slug: workspaceSlug }).orFail();
+    const admin = await login(runEmail("admin-a"));
     const adminUser = await User.findOne({
-      email: "admin-a@example.test",
+      email: runEmail("admin-a"),
     }).orFail();
     const agentUser = await User.findOne({
-      email: "agent@example.test",
+      email: runEmail("agent"),
     }).orFail();
     const adminMembership = await Membership.findOne({
       workspaceId: workspace._id,
@@ -519,7 +647,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
       `/api/v1/workspaces/${workspace.id}/administration`,
     );
     assert.equal(details.status, 200);
-    assert.equal(details.body.workspace.slug, "workspace-a");
+    assert.equal(details.body.workspace.slug, workspaceSlug);
     assert.ok(details.body.workspace.memberCount >= 2);
     const updated = await admin.agent
       .patch(`/api/v1/workspaces/${workspace.id}`)
@@ -561,7 +689,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
       ).status,
       200,
     );
-    const agentSession = await login("agent@example.test");
+    const agentSession = await login(runEmail("agent"));
     assert.equal(
       (
         await agentSession.agent.get(
@@ -585,7 +713,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     const created = await admin.agent
       .post(`/api/v1/workspaces/${workspace.id}/invitations`)
       .set("X-CSRF-Token", admin.csrf)
-      .send({ email: "lifecycle-agent@example.test" });
+      .send({ email: runEmail("lifecycle-agent") });
     assert.equal(created.status, 201);
     assert.equal(created.body.emailDelivery, "preview");
     const listed = await admin.agent.get(
@@ -618,15 +746,18 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
   });
 
   it("enforces tenant roles, deactivation, and customer isolation", async () => {
+    const workspaceASlug = runSlug("workspace-a");
     const workspaceA = await Workspace.findOne({
-      slug: "workspace-a",
+      slug: workspaceASlug,
     }).orFail();
-    await verifyRegistration("admin-b@example.test");
-    const adminB = await login("admin-b@example.test");
+    const adminBEmail = runEmail("admin-b");
+    await verifyRegistration(adminBEmail);
+    const adminB = await login(adminBEmail);
+    const workspaceBSlug = runSlug("workspace-b");
     const workspaceB = await createWorkspace(
       adminB.agent,
       adminB.csrf,
-      "workspace-b",
+      workspaceBSlug,
     );
     assert.equal(workspaceB.status, 201);
     assert.equal(
@@ -635,17 +766,18 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
       403,
     );
 
-    const agentSession = await login("agent@example.test");
+    const agentEmail = runEmail("agent");
+    const agentSession = await login(agentEmail);
     assert.equal(
       (
         await agentSession.agent
           .post(`/api/v1/workspaces/${workspaceA.id}/invitations`)
           .set("X-CSRF-Token", agentSession.csrf)
-          .send({ email: "escalation@example.test" })
+          .send({ email: runEmail("escalation") })
       ).status,
       403,
     );
-    const agent = await User.findOne({ email: "agent@example.test" }).orFail();
+    const agent = await User.findOne({ email: agentEmail }).orFail();
     await Membership.updateOne(
       { workspaceId: workspaceA._id, userId: agent._id },
       { status: "deactivated" },
@@ -661,7 +793,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
 
     const customer = await User.create({
       name: "Customer",
-      email: "customer@example.test",
+      email: runEmail("customer"),
       passwordHash: "not-used",
       emailVerifiedAt: new Date(),
     });
@@ -675,10 +807,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     const { hashPassword } = await import("../utils/security.js");
     customer.passwordHash = await hashPassword(customerPassword);
     await customer.save();
-    const customerSession = await login(
-      "customer@example.test",
-      customerPassword,
-    );
+    const customerSession = await login(runEmail("customer"), customerPassword);
     assert.equal(
       (
         await customerSession.agent.get(

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import dotenv from "dotenv";
 import mongoose from "mongoose";
@@ -9,12 +10,12 @@ import { Attachment } from "../models/attachment.js";
 import { Category } from "../models/category.js";
 import { Membership } from "../models/membership.js";
 import { Message } from "../models/message.js";
-import { Session } from "../models/session.js";
 import { Ticket } from "../models/ticket.js";
 import { User } from "../models/user.js";
 import { Workspace } from "../models/workspace.js";
 import { MemoryAttachmentStorage } from "../services/attachment-storage.js";
 import { hashPassword } from "../utils/security.js";
+import { TestRunCleanup } from "./test-run-cleanup.js";
 
 dotenv.config({ path: ".env", quiet: true });
 dotenv.config({ path: ".env.test", override: true, quiet: true });
@@ -33,6 +34,10 @@ const environment = parseEnvironment({
 const storage = new MemoryAttachmentStorage();
 const app = createApp(environment, storage);
 const password = "StrongPassword123";
+const runId = randomUUID().replaceAll("-", "").slice(0, 12);
+const runEmail = (identity: string) => `${identity}.${runId}@example.test`;
+const runSlug = (identity: string) => `${identity}-${runId}`;
+const cleanup = new TestRunCleanup("supportdesk_test");
 
 async function identity(
   email: string,
@@ -69,49 +74,39 @@ describe("Phase 7 private attachments", { concurrency: false }, () => {
   let ticket: InstanceType<typeof Ticket>;
 
   before(async () => {
-    await mongoose.connect(uri.toString());
-    if (mongoose.connection.name !== "supportdesk_test")
-      throw new Error("Unsafe test database.");
-    await Promise.all([
-      Attachment.deleteMany({}),
-      Message.deleteMany({}),
-      Ticket.deleteMany({}),
-      Membership.deleteMany({}),
-      Workspace.deleteMany({}),
-      Session.deleteMany({}),
-      User.deleteMany({}),
-      Category.deleteMany({}),
-    ]);
+    await mongoose.connect(uri.toString(), { monitorCommands: true });
+    assert.equal(mongoose.connection.name, "supportdesk_test");
+    cleanup.attach(mongoose.connection.getClient());
     const seed = await User.create({
       name: "Seed",
-      email: "phase7-seed@example.test",
+      email: runEmail("phase7-seed"),
       passwordHash: await hashPassword(password),
       emailVerifiedAt: new Date(),
     });
     workspace = await Workspace.create({
       name: "Phase 7",
-      slug: "phase7",
+      slug: runSlug("phase7"),
       createdBy: seed._id,
     });
     otherWorkspace = await Workspace.create({
       name: "Other",
-      slug: "phase7-other",
+      slug: runSlug("phase7-other"),
       createdBy: seed._id,
     });
-    admin = await identity("phase7-admin@example.test", "admin", workspace._id);
-    agent = await identity("phase7-agent@example.test", "agent", workspace._id);
+    admin = await identity(runEmail("phase7-admin"), "admin", workspace._id);
+    agent = await identity(runEmail("phase7-agent"), "agent", workspace._id);
     unassigned = await identity(
-      "phase7-unassigned@example.test",
+      runEmail("phase7-unassigned"),
       "agent",
       workspace._id,
     );
     customer = await identity(
-      "phase7-customer@example.test",
+      runEmail("phase7-customer"),
       "customer",
       workspace._id,
     );
     outsider = await identity(
-      "phase7-outsider@example.test",
+      runEmail("phase7-outsider"),
       "admin",
       otherWorkspace._id,
     );
@@ -132,19 +127,15 @@ describe("Phase 7 private attachments", { concurrency: false }, () => {
   });
 
   after(async () => {
-    if (mongoose.connection.name !== "supportdesk_test")
-      throw new Error("Unsafe cleanup database.");
-    await Promise.all([
-      Attachment.deleteMany({}),
-      Message.deleteMany({}),
-      Ticket.deleteMany({}),
-      Membership.deleteMany({}),
-      Workspace.deleteMany({}),
-      Session.deleteMany({}),
-      User.deleteMany({}),
-      Category.deleteMany({}),
-    ]);
-    await mongoose.disconnect();
+    try {
+      const database = mongoose.connection.db;
+      if (!database)
+        throw new Error("Test database connection is unavailable.");
+      await cleanup.cleanup(database);
+    } finally {
+      cleanup.detach();
+      await mongoose.disconnect();
+    }
   });
 
   function upload(
@@ -317,7 +308,7 @@ describe("Phase 7 private attachments", { concurrency: false }, () => {
     const disabledAgent = request.agent(disabledApp);
     const login = await disabledAgent
       .post("/api/v1/auth/login")
-      .send({ email: "phase7-customer@example.test", password });
+      .send({ email: runEmail("phase7-customer"), password });
     const count = await Message.countDocuments({ ticketId: ticket._id });
     const unavailable = await disabledAgent
       .post(`/api/v1/workspaces/${workspace.id}/tickets/${ticket.id}/messages`)
@@ -349,7 +340,7 @@ describe("Phase 7 private attachments", { concurrency: false }, () => {
     const failingApp = createApp(environment, failingStorage);
     const failingAgent = request.agent(failingApp);
     const failingLogin = await failingAgent.post("/api/v1/auth/login").send({
-      email: "phase7-customer@example.test",
+      email: runEmail("phase7-customer"),
       password,
     });
     const partialFailure = await failingAgent
@@ -375,7 +366,7 @@ describe("Phase 7 private attachments", { concurrency: false }, () => {
     const cleanupAgent = request.agent(cleanupApp);
     const login = await cleanupAgent
       .post("/api/v1/auth/login")
-      .send({ email: "phase7-customer@example.test", password });
+      .send({ email: runEmail("phase7-customer"), password });
     const original = Attachment.insertMany;
     Attachment.insertMany = (async () => {
       throw new Error("simulated database failure");
