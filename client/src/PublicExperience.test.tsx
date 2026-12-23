@@ -134,12 +134,10 @@ describe("login", () => {
 });
 
 describe("registration", () => {
-  it("submits Admin registration and presents the development action without visible tokens", async () => {
+  it("submits Admin registration and presents immediate activation", async () => {
     const user = userEvent.setup();
-    const preview = `${window.location.origin}/verify-email?token=${"a".repeat(32)}`;
     apiMock.mockResolvedValue({
-      message: "Registration succeeded. Verify your email to continue.",
-      developmentPreview: preview,
+      message: "Registration succeeded. You can sign in now.",
     });
     renderAt(<Register />, "/register/admin");
     await user.type(screen.getByLabelText("Full name"), "Admin User");
@@ -151,25 +149,21 @@ describe("registration", () => {
     await user.click(
       screen.getByRole("button", { name: "Create Admin account" }),
     );
+    expect(await screen.findByText("Account ready")).toBeInTheDocument();
+    expect(screen.getByText(/You can sign in now/)).toBeInTheDocument();
     expect(
-      await screen.findByText("Check your verification instructions"),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/token=/)).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "Continue with development link" }),
-    ).toHaveAttribute("href", preview);
+      screen.getByRole("link", { name: "Return to sign in" }),
+    ).toHaveAttribute("href", "/login");
     expect(apiMock).toHaveBeenCalledWith(
       "/auth/admin/register",
       expect.objectContaining({ method: "POST" }),
     );
   });
 
-  it("shows a safe Admin verification-email delivery failure", async () => {
+  it("displays duplicate Admin registration errors", async () => {
     const user = userEvent.setup();
     apiMock.mockRejectedValue(
-      new Error(
-        "Verification email could not be sent. Please try again later.",
-      ),
+      new Error("An account already exists for this email."),
     );
     renderAt(<Register />, "/register/admin");
     await user.type(screen.getByLabelText("Full name"), "Admin User");
@@ -182,7 +176,7 @@ describe("registration", () => {
       screen.getByRole("button", { name: "Create Admin account" }),
     );
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Verification email could not be sent. Please try again later.",
+      "An account already exists for this email.",
     );
   });
 
@@ -219,12 +213,10 @@ describe("registration", () => {
     );
   });
 
-  it("presents a same-origin Customer development verification link", async () => {
+  it("presents immediate Customer access without verification UI", async () => {
     const user = userEvent.setup();
-    const preview = `${window.location.origin}/verify-email?token=${"c".repeat(32)}`;
     apiMock.mockResolvedValue({
-      message: "Verify your email to activate customer access.",
-      developmentPreview: preview,
+      message: "Customer access is ready. You can sign in now.",
     });
     renderAt(<Register customer />, "/register/customer");
     await user.type(screen.getByLabelText("Workspace slug"), "tech-support");
@@ -237,19 +229,18 @@ describe("registration", () => {
     await user.click(
       screen.getByRole("button", { name: "Register as Customer" }),
     );
+    expect(await screen.findByText("Account ready")).toBeInTheDocument();
+    expect(screen.getByText(/Customer access is ready/)).toBeInTheDocument();
     expect(
-      await screen.findByRole("link", {
-        name: "Continue with development link",
-      }),
-    ).toHaveAttribute("href", preview);
-    expect(screen.queryByText(/token=/)).not.toBeInTheDocument();
+      screen.queryByRole("link", { name: "Continue with development link" }),
+    ).not.toBeInTheDocument();
   });
 
-  it("shows a safe Customer verification-email delivery failure", async () => {
+  it("displays existing staff-account Customer registration errors", async () => {
     const user = userEvent.setup();
     apiMock.mockRejectedValue(
       new Error(
-        "Verification email could not be sent. Please try again later.",
+        "This email belongs to an existing staff account. Sign in instead.",
       ),
     );
     renderAt(<Register customer />, "/register/customer");
@@ -264,7 +255,30 @@ describe("registration", () => {
       screen.getByRole("button", { name: "Register as Customer" }),
     );
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Verification email could not be sent. Please try again later.",
+      "This email belongs to an existing staff account. Sign in instead.",
+    );
+  });
+
+  it("explains that deactivated Customer access requires an administrator", async () => {
+    const user = userEvent.setup();
+    apiMock.mockRejectedValue(
+      new Error(
+        "Customer access to this workspace is deactivated. Contact a workspace administrator.",
+      ),
+    );
+    renderAt(<Register customer />, "/register/customer");
+    await user.type(screen.getByLabelText("Workspace slug"), "tech-support");
+    await user.type(screen.getByLabelText("Full name"), "Customer User");
+    await user.type(
+      screen.getByLabelText("Email address"),
+      "customer@example.test",
+    );
+    await user.type(screen.getByLabelText("Password"), "CustomerPass123");
+    await user.click(
+      screen.getByRole("button", { name: "Register as Customer" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Customer access to this workspace is deactivated. Contact a workspace administrator.",
     );
   });
 });
@@ -313,7 +327,7 @@ describe("verification, recovery, and invitations", () => {
     const user = userEvent.setup();
     apiMock.mockResolvedValue({
       message:
-        "If an account exists, password reset instructions have been sent.",
+        "If an account exists and email delivery is available, password reset instructions will be sent.",
     });
     renderAt(<Recovery forgot />, "/forgot-password");
     await user.type(
@@ -378,14 +392,19 @@ describe("workspace onboarding", () => {
     expect(screen.getByText("agent")).toBeInTheDocument();
   });
 
-  it("renders the no-workspace and unverified states", async () => {
+  it("allows legacy unverified accounts to continue without a verification gate", async () => {
     apiMock.mockResolvedValue({
       user: { name: "New User", emailVerified: false },
       memberships: [],
     });
     renderAt(<WorkspaceSelector />, "/app");
     expect(await screen.findByText("No workspaces yet")).toBeInTheDocument();
-    expect(screen.getByText(/Verify your email before/)).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Verify your email before/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Create workspace" }),
+    ).toHaveAttribute("href", "/workspaces/new");
   });
 
   it("preserves workspace creation payload, errors, and redirect", async () => {

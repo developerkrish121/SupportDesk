@@ -23,7 +23,7 @@ These verified HTTPS origins must match `API_ORIGIN`, `APP_ORIGIN`, and
 - MongoDB Atlas production cluster and least-privilege database user.
 - Render for the API and SLA Cron Job.
 - Vercel for the client.
-- Email provider API key and verified sender for authentication email.
+- Email provider API key and verified sender for password-reset and Agent-invitation email.
 - Separate production, development, and test databases.
 
 ## Environment variables
@@ -241,7 +241,7 @@ successful smoke test using non-sensitive staging data.
 | Vercel frontend             | Deployed; live workflow unverified     | Verify the built `VITE_API_ORIGIN`                                                  |
 | Atlas production            | Connected per readiness                | Confirm least-privilege user, explicit DB, network rule, backups, restore rehearsal |
 | Cloudinary                  | Adapter and documentation prepared     | Authenticated asset plus live authorized, unsigned, and unauthorized transfer tests |
-| Production email            | Adapter and validation prepared        | Verified sender and delivered verification/reset/invitation messages                |
+| Production email            | Adapter and validation prepared        | Verified sender and delivered reset/invitation messages                             |
 | SLA Cron                    | Blueprint prepared; paid Cron required | Successful scheduled execution and idempotency/log review                           |
 | Cross-origin authentication | Implemented locally                    | Live Secure/SameSite cookie, CSRF, refresh, and logout checks                       |
 | Socket.IO                   | Implemented and locally integrated     | Two-user WebSocket, reconnect, reassignment, logout, and privacy checks             |

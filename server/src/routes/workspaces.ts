@@ -57,12 +57,6 @@ export function workspaceRouter(environment: Environment) {
     authenticate(environment),
     requireCsrf(environment),
     asyncRoute(async (request, response) => {
-      if (!request.auth!.user.emailVerifiedAt)
-        throw new HttpError(
-          403,
-          "EMAIL_UNVERIFIED",
-          "Verify your email before creating a workspace.",
-        );
       const data = validate(
         z.object({ name: z.string().trim().min(2).max(100), slug: slugSchema }),
         request.body,

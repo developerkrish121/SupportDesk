@@ -1,5 +1,6 @@
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
+import { MongoServerError } from "mongodb";
 import { Types } from "mongoose";
 import { z } from "zod";
 import type { Environment } from "../config/env.js";
@@ -39,6 +40,23 @@ const registration = z.object({
   email: z.email().max(254),
   password,
 });
+
+function emailInUseError(
+  message = "An account already exists for this email.",
+) {
+  return new HttpError(409, "EMAIL_IN_USE", message);
+}
+
+function isDuplicateEmail(error: unknown): boolean {
+  if (!(error instanceof MongoServerError) || error.code !== 11000)
+    return false;
+  const details = error as MongoServerError & {
+    keyPattern?: Record<string, unknown>;
+    keyValue?: Record<string, unknown>;
+  };
+  return Boolean(details.keyPattern?.email || details.keyValue?.email);
+}
+
 function userDto(user: InstanceType<typeof User>) {
   return {
     id: user.id,
@@ -164,39 +182,21 @@ export function authRouter(environment: Environment) {
     asyncRoute(async (request, response) => {
       const data = validate(registration, request.body);
       const email = normalizeEmail(data.email);
-      if (await User.exists({ email }))
-        throw new HttpError(
-          409,
-          "EMAIL_IN_USE",
-          "An account already exists for this email.",
-        );
-      const user = await User.create({
-        name: data.name,
-        email,
-        passwordHash: await hashPassword(data.password),
-      });
-      let mail: Awaited<ReturnType<typeof issueEmailToken>>;
+      if (await User.exists({ email })) throw emailInUseError();
+      let user: InstanceType<typeof User>;
       try {
-        mail = await issueEmailToken(
-          environment,
-          user._id,
+        user = await User.create({
+          name: data.name,
           email,
-          "email_verification",
-        );
+          passwordHash: await hashPassword(data.password),
+        });
       } catch (error) {
-        if (!(error instanceof MailDeliveryError)) throw error;
-        await User.deleteOne({ _id: user._id });
-        throw new HttpError(
-          503,
-          "EMAIL_DELIVERY_FAILED",
-          "Verification email could not be sent. Please try again later.",
-        );
+        if (isDuplicateEmail(error)) throw emailInUseError();
+        throw error;
       }
       response.status(201).json({
         user: userDto(user),
-        message: "Registration succeeded. Verify your email to continue.",
-        ...(environment.NODE_ENV !== "production" &&
-          mail.preview && { developmentPreview: mail.preview }),
+        message: "Registration succeeded. You can sign in now.",
       });
     }),
   );
@@ -236,43 +236,86 @@ export function authRouter(environment: Environment) {
             "Sign in to use this existing account.",
           );
       }
-      const createdUser = !user;
-      user ??= await User.create({
-        name: data.name,
-        email,
-        passwordHash: await hashPassword(data.password),
-      });
-      if (user.emailVerifiedAt)
-        await Membership.updateOne(
-          { workspaceId: workspace._id, userId: user._id },
-          {
-            $setOnInsert: {
-              role: "customer",
-              status: "active",
-              joinedAt: new Date(),
-            },
-          },
-          { upsert: true },
-        );
-      let mail: Awaited<ReturnType<typeof issueEmailToken>> | undefined;
-      if (!user.emailVerifiedAt)
-        try {
-          mail = await issueEmailToken(
-            environment,
-            user._id,
-            email,
-            "email_verification",
-            workspace._id,
-          );
-        } catch (error) {
-          if (!(error instanceof MailDeliveryError)) throw error;
-          if (createdUser) await User.deleteOne({ _id: user._id });
+      if (user) {
+        const membership = await Membership.findOne({
+          workspaceId: workspace._id,
+          userId: user._id,
+        });
+        if (membership?.status === "deactivated")
           throw new HttpError(
-            503,
-            "EMAIL_DELIVERY_FAILED",
-            "Verification email could not be sent. Please try again later.",
+            409,
+            "MEMBERSHIP_DEACTIVATED",
+            "Customer access to this workspace is deactivated. Contact a workspace administrator.",
           );
+        if (!membership)
+          try {
+            await Membership.updateOne(
+              { workspaceId: workspace._id, userId: user._id },
+              {
+                $setOnInsert: {
+                  role: "customer",
+                  status: "active",
+                  joinedAt: new Date(),
+                },
+              },
+              { upsert: true },
+            );
+          } catch (error) {
+            if (!(error instanceof MongoServerError) || error.code !== 11000)
+              throw error;
+            const concurrent = await Membership.findOne({
+              workspaceId: workspace._id,
+              userId: user._id,
+            });
+            if (concurrent?.status === "deactivated")
+              throw new HttpError(
+                409,
+                "MEMBERSHIP_DEACTIVATED",
+                "Customer access to this workspace is deactivated. Contact a workspace administrator.",
+              );
+            if (concurrent?.role !== "customer") throw error;
+          }
+      } else {
+        const passwordHash = await hashPassword(data.password);
+        const mongoSession = await User.startSession();
+        try {
+          await mongoSession.withTransaction(async () => {
+            const [created] = await User.create(
+              [
+                {
+                  name: data.name,
+                  email,
+                  passwordHash,
+                },
+              ],
+              { session: mongoSession },
+            );
+            if (!created) throw new Error("Customer creation failed.");
+            user = created;
+            await Membership.create(
+              [
+                {
+                  workspaceId: workspace._id,
+                  userId: created._id,
+                  role: "customer",
+                  status: "active",
+                  joinedAt: new Date(),
+                },
+              ],
+              { session: mongoSession },
+            );
+          });
+        } catch (error) {
+          if (isDuplicateEmail(error))
+            throw emailInUseError(
+              "An account already exists for this email. Sign in instead.",
+            );
+          throw error;
+        } finally {
+          await mongoSession.endSession();
         }
+      }
+      if (!user) throw new Error("Customer creation failed.");
       response.status(201).json({
         user: userDto(user),
         workspace: {
@@ -280,11 +323,7 @@ export function authRouter(environment: Environment) {
           name: workspace.name,
           slug: workspace.slug,
         },
-        message: user.emailVerifiedAt
-          ? "Customer access is ready."
-          : "Verify your email to activate customer access.",
-        ...(environment.NODE_ENV !== "production" &&
-          mail?.preview && { developmentPreview: mail.preview }),
+        message: "Customer access is ready. You can sign in now.",
       });
     }),
   );
@@ -434,7 +473,7 @@ export function authRouter(environment: Environment) {
       }
       response.json({
         message:
-          "If the account is eligible, a verification message has been sent.",
+          "If the account is eligible and email delivery is available, a verification message will be sent.",
         ...(preview && { developmentPreview: preview }),
       });
     }),
@@ -466,7 +505,7 @@ export function authRouter(environment: Environment) {
         }
       response.json({
         message:
-          "If an account exists, password reset instructions have been sent.",
+          "If an account exists and email delivery is available, password reset instructions will be sent.",
         ...(preview && { developmentPreview: preview }),
       });
     }),

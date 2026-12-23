@@ -36,13 +36,16 @@ React, TypeScript, Express, MongoDB, Socket.IO, Cloudinary, Render, Vercel
 - Built workspace-scoped Admin, assigned-Agent, and Customer workflows with
   server-enforced tenant and resource authorization.
 - Implemented opaque sessions, Argon2id credentials, CSRF, exact-origin CORS,
-  revocation, and hashed verification/reset tokens.
+  revocation, immediately active registration, and hashed reset/invitation
+  tokens.
 - Delivered real-time conversations, ticket signals, and user notifications
   with recovery and privacy-separated staff rooms.
 - Added private attachment proxying, versioned SLAs, Knowledge Base publishing,
   dashboards, and CSAT analytics.
-- Verified 207 frontend and backend tests: 88 frontend, 71 backend non-Atlas,
-  and 48 guarded Atlas integration tests.
+- Verified 160 database-independent tests: 89 frontend and 71 backend
+  non-Atlas. All 48 guarded Atlas integration tests passed before the immediate
+  registration-activation change; affected Phase 1 coverage awaits a guarded
+  rerun.
 - Added a guarded Playwright foundation with partial Admin browser coverage;
   Agent and Customer browser suites remain pending.
 

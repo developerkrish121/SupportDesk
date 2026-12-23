@@ -15,8 +15,9 @@ flowchart TB
 The browser contains public configuration only. Express owns authentication,
 validation, authorization, persistence, file proxying, and safe DTOs. Login
 creates an opaque database session and returns an HTTP-only session cookie plus
-a readable CSRF cookie. Passwords use Argon2id; raw session, verification,
-invitation, and reset tokens are not stored.
+a readable CSRF cookie. New Admin and Customer registrations are active
+immediately and do not depend on email delivery. Passwords use Argon2id; raw
+session, legacy verification, invitation, and reset tokens are not stored.
 
 ## Tenant isolation
 

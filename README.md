@@ -32,7 +32,7 @@
 
 SupportDesk brings ticket intake, staff collaboration, self-service content, service-level tracking, customer feedback, and operational reporting into one workspace-scoped application. It serves three distinct audiences—Admins, assigned Agents, and Customers—without relying on client-side hiding for access control.
 
-The project is a TypeScript npm-workspace monorepo with a React single-page application and an Express API. MongoDB is the persistence layer, Socket.IO supplies authorized real-time updates, Cloudinary stores private attachments, and a provider-backed mail adapter handles verification, password-reset, and invitation messages. Development can use safe email previews without pretending that a provider delivered a message.
+The project is a TypeScript npm-workspace monorepo with a React single-page application and an Express API. MongoDB is the persistence layer, Socket.IO supplies authorized real-time updates, Cloudinary stores private attachments, and a provider-backed mail adapter handles password-reset and invitation messages. Development can use safe email previews without pretending that a provider delivered a message.
 
 The central design goal is strict tenant and role isolation. Protected REST queries, attachment transfers, and socket subscriptions all derive their scope from a validated server-side session and active workspace membership.
 
@@ -40,7 +40,7 @@ The central design goal is strict tenant and role isolation. Protected REST quer
 
 ### Authentication and workspace access
 
-- Admin and Customer registration with email verification.
+- Immediately active Admin and Customer registration without mandatory email delivery.
 - Secure login, logout, forgot-password, reset-password, and session revocation flows.
 - Agent invitations with expiry, single-use acceptance, resend support, and email matching.
 - Multi-workspace resolution and active-membership enforcement.
@@ -226,7 +226,7 @@ Use safe local values and replace placeholders in `server/.env`. Never reuse pro
 | `CLOUDINARY_API_KEY`          | Required when Cloudinary is enabled                                   | Server-only API key                                                                        |
 | `CLOUDINARY_API_SECRET`       | Required when Cloudinary is enabled                                   | Server-only API secret                                                                     |
 
-Without mail-provider configuration, development creates a local preview response for supported verification workflows; production refuses incomplete email configuration. Without a fully configured storage provider, attachment operations fail safely rather than exposing a public fallback.
+Without mail-provider configuration, development creates a local preview response for password-reset and Agent-invitation workflows; production refuses incomplete email configuration. Registration itself does not depend on email delivery. Without a fully configured storage provider, attachment operations fail safely rather than exposing a public fallback.
 
 ### Client environment variables
 
@@ -290,15 +290,14 @@ npm run build -w client
 npm run build -w server
 ```
 
-Current verified frontend and backend coverage is **207 passing tests**:
+Current database-independent coverage is **160 passing tests**:
 
-- **88 frontend tests** covering routes, roles, interaction states, responsive components, authentication/onboarding, tickets, Knowledge Base, notifications, administration, SLA, reporting, and error handling.
+- **89 frontend tests** covering routes, roles, interaction states, responsive components, authentication/onboarding, tickets, Knowledge Base, notifications, administration, SLA, reporting, and error handling.
 - **71 backend non-Atlas tests** covering server configuration, security controls, provider timeouts, orphan cleanup, SLA and Socket.IO failure containment, services, and database-independent regression behavior.
-- **48 Atlas integration tests** covering API behavior and MongoDB persistence, including authentication, CSRF, session revocation, tenant isolation, assignment visibility, internal-note privacy, attachment authorization, SLA evaluation, Knowledge Base, CSAT, invitations, and real-time authorization.
-
-Four additional provider-failure integration regressions are present but are
-not included in the verified Atlas count until the guarded database suite is
-explicitly authorized and executed.
+- **48 Atlas integration tests previously passed** before registration changed
+  to immediate activation. The affected Phase 1 registration scenarios have
+  been updated, but they are not part of the current verified total until the
+  guarded Atlas suite is explicitly authorized and rerun.
 
 GitHub Actions executes the exact repository test command on Linux with an ephemeral MongoDB 8 replica set. The CI workflow also runs formatting, linting, TypeScript checks, both production builds, and the production-dependency audit. The latest workflow on the documented repository state passed.
 
@@ -308,7 +307,7 @@ The repository contains a guarded Playwright foundation and partial Admin browse
 
 - Passwords are hashed with Argon2id.
 - Authentication uses opaque, database-backed, expiring sessions; raw session tokens are not stored.
-- Verification, password-reset, and invitation tokens are hashed, expiring, and single-use.
+- Legacy verification, password-reset, and invitation tokens are hashed, expiring, and single-use.
 - State-changing requests require a per-session CSRF value in addition to the HTTP-only session cookie.
 - Production cookies are secure and configurable for the deployed cross-origin topology.
 - Credentialed CORS accepts the exact configured application origin—never a wildcard.

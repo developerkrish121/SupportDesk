@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import dotenv from "dotenv";
 import mongoose from "mongoose";
+import { MongoServerError } from "mongodb";
 import request from "supertest";
 import { createApp } from "../app.js";
 import { parseEnvironment } from "../config/env.js";
@@ -12,7 +13,7 @@ import { Membership } from "../models/membership.js";
 import { Session } from "../models/session.js";
 import { User } from "../models/user.js";
 import { Workspace } from "../models/workspace.js";
-import { hashPassword, hashToken } from "../utils/security.js";
+import { createToken, hashPassword, hashToken } from "../utils/security.js";
 import { TestRunCleanup } from "./test-run-cleanup.js";
 
 dotenv.config({ path: ".env", quiet: true });
@@ -75,15 +76,26 @@ async function register(email: string) {
     .send({ name: "Integration User", email, password });
 }
 
-async function verifyRegistration(email: string): Promise<string> {
+async function registerActiveAccount(email: string): Promise<void> {
   const registration = await register(email);
   assert.equal(registration.status, 201);
-  const token = tokenFromPreview(registration.body.developmentPreview);
-  const verification = await request(app)
-    .post("/api/v1/auth/email/verify")
-    .send({ token });
-  assert.equal(verification.status, 200);
-  return token;
+  assert.equal(registration.body.user.emailVerified, false);
+}
+
+async function createLegacyVerification(email: string) {
+  const user = await User.create({
+    name: "Legacy Unverified User",
+    email,
+    passwordHash: await hashPassword(password),
+  });
+  const token = `legacy-${runId}-${createToken()}`;
+  await EmailToken.create({
+    userId: user._id,
+    purpose: "email_verification",
+    tokenHash: hashToken(token, environment.SESSION_SECRET!),
+    expiresAt: new Date(Date.now() + 60_000),
+  });
+  return { token, user };
 }
 
 async function login(email: string, loginPassword = password) {
@@ -129,7 +141,17 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     const email = runEmail("auth");
     const response = await register(email);
     assert.equal(response.status, 201);
+    assert.equal(response.body.user.emailVerified, false);
+    assert.equal(response.body.user.status, "active");
+    assert.equal(response.body.developmentPreview, undefined);
     assert.equal(await User.countDocuments({ email }), 1);
+    assert.equal(
+      await EmailToken.countDocuments({
+        userId: response.body.user.id,
+        purpose: "email_verification",
+      }),
+      0,
+    );
     assert.equal((await register(email.toUpperCase())).status, 409);
     assert.equal(
       (
@@ -139,12 +161,16 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
       ).status,
       401,
     );
+    assert.equal(
+      (await request(app).post("/api/v1/auth/login").send({ email, password }))
+        .status,
+      200,
+    );
   });
 
   it("verifies email exactly once and rejects expired tokens", async () => {
-    const authToken = tokenFromPreview(
-      (await register(runEmail("verification"))).body.developmentPreview,
-    );
+    const authToken = (await createLegacyVerification(runEmail("verification")))
+      .token;
     assert.equal(
       (
         await request(app)
@@ -162,10 +188,9 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
       400,
     );
 
-    const expiredToken = tokenFromPreview(
-      (await register(runEmail("expired-verification"))).body
-        .developmentPreview,
-    );
+    const expiredToken = (
+      await createLegacyVerification(runEmail("expired-verification"))
+    ).token;
     await EmailToken.updateOne(
       { tokenHash: hashToken(expiredToken, environment.SESSION_SECRET!) },
       { expiresAt: new Date(0) },
@@ -182,7 +207,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
 
   it("creates, validates, expires, logs out, and revokes sessions", async () => {
     const email = runEmail("session");
-    await verifyRegistration(email);
+    await registerActiveAccount(email);
     const active = await login(email);
     assert.equal((await active.agent.get("/api/v1/auth/session")).status, 200);
     assert.equal(
@@ -206,7 +231,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
 
   it("requires valid CSRF and creates workspace with one admin membership", async () => {
     const email = runEmail("admin-a");
-    await verifyRegistration(email);
+    await registerActiveAccount(email);
     const admin = await login(email);
     assert.equal(
       (
@@ -238,18 +263,22 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     );
   });
 
-  it("prevents unverified workspace creation", async () => {
+  it("allows a legacy unverified account to create a workspace", async () => {
     const email = runEmail("unverified");
-    await register(email);
+    await User.create({
+      name: "Legacy Unverified Admin",
+      email,
+      passwordHash: await hashPassword(password),
+    });
     const user = await login(email);
     assert.equal(
       (await createWorkspace(user.agent, user.csrf, runSlug("unverified")))
         .status,
-      403,
+      201,
     );
   });
 
-  it("registers and verifies a Customer only in the selected workspace", async () => {
+  it("registers an active Customer only in the selected workspace", async () => {
     const workspaceSlug = runSlug("workspace-a");
     const email = runEmail("customer-registration");
     const registration = await request(app)
@@ -262,38 +291,156 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
       });
     assert.equal(registration.status, 201);
     assert.equal(registration.body.workspace.slug, workspaceSlug);
-    assert.equal(typeof registration.body.developmentPreview, "string");
+    assert.equal(registration.body.user.emailVerified, false);
+    assert.equal(registration.body.user.status, "active");
+    assert.equal(registration.body.developmentPreview, undefined);
     const user = await User.findOne({ email }).orFail();
-    assert.equal(await Membership.countDocuments({ userId: user._id }), 0);
-    const token = tokenFromPreview(registration.body.developmentPreview);
-    assert.equal(
-      (await request(app).post("/api/v1/auth/email/verify").send({ token }))
-        .status,
-      200,
-    );
-    assert.equal(
-      (await request(app).post("/api/v1/auth/email/verify").send({ token }))
-        .status,
-      400,
-    );
+    assert.equal(user.emailVerifiedAt, null);
     const membership = await Membership.findOne({ userId: user._id }).orFail();
     assert.equal(membership.role, "customer");
     assert.equal(
       membership.workspaceId.toString(),
       registration.body.workspace.id,
     );
+    assert.equal(
+      (await request(app).post("/api/v1/auth/login").send({ email, password }))
+        .status,
+      200,
+    );
   });
 
-  it("returns a safe delivery error and rolls back a partial Customer", async (context) => {
+  it("grants an existing eligible Customer access without replacing the account", async () => {
+    const email = runEmail("existing-unverified-customer");
+    const existing = await User.create({
+      name: "Existing Customer",
+      email,
+      passwordHash: await hashPassword(password),
+    });
+    const response = await request(app)
+      .post("/api/v1/auth/customer/register")
+      .send({
+        workspaceSlug: runSlug("workspace-a"),
+        name: "Existing Customer",
+        email,
+        password,
+      });
+    assert.equal(response.status, 201);
+    assert.equal(response.body.user.id, existing.id);
+    assert.equal(response.body.user.emailVerified, false);
+    assert.equal(await User.countDocuments({ email }), 1);
+    assert.equal(
+      await Membership.countDocuments({
+        userId: existing._id,
+        role: "customer",
+      }),
+      1,
+    );
+  });
+
+  it("preserves a deactivated Customer membership and returns a safe conflict", async () => {
+    const email = runEmail("deactivated-customer");
+    const user = await User.create({
+      name: "Deactivated Customer",
+      email,
+      passwordHash: await hashPassword(password),
+    });
+    const workspace = await Workspace.findOne({
+      slug: runSlug("workspace-a"),
+    }).orFail();
+    const membership = await Membership.create({
+      workspaceId: workspace._id,
+      userId: user._id,
+      role: "customer",
+      status: "deactivated",
+    });
+
+    const response = await request(app)
+      .post("/api/v1/auth/customer/register")
+      .send({
+        workspaceSlug: workspace.slug,
+        name: user.name,
+        email,
+        password,
+      });
+
+    assert.equal(response.status, 409);
+    assert.deepEqual(response.body.error, {
+      code: "MEMBERSHIP_DEACTIVATED",
+      message:
+        "Customer access to this workspace is deactivated. Contact a workspace administrator.",
+    });
+    assert.equal(
+      (await Membership.findById(membership._id).orFail()).status,
+      "deactivated",
+    );
+  });
+
+  it("rolls back a new Customer when membership creation fails", async (context) => {
+    const originalCreate = Membership.create;
+    context.after(() => {
+      Membership.create = originalCreate;
+    });
+    Membership.create = (async () => {
+      throw new Error("simulated membership failure");
+    }) as typeof Membership.create;
+    const email = runEmail("atomic-customer");
+
+    const response = await request(app)
+      .post("/api/v1/auth/customer/register")
+      .send({
+        workspaceSlug: runSlug("workspace-a"),
+        name: "Atomic Customer",
+        email,
+        password,
+      });
+
+    assert.equal(response.status, 500);
+    assert.equal(await User.countDocuments({ email }), 0);
+  });
+
+  it("normalizes duplicate-email races for Admin and Customer registration", async (context) => {
+    const originalCreate = User.create;
+    context.after(() => {
+      User.create = originalCreate;
+    });
+    User.create = (async () => {
+      throw new MongoServerError({
+        message: "duplicate email",
+        code: 11000,
+        keyPattern: { email: 1 },
+        keyValue: { email: "redacted" },
+      });
+    }) as typeof User.create;
+
+    const admin = await request(app)
+      .post("/api/v1/auth/admin/register")
+      .send({
+        name: "Racing Admin",
+        email: runEmail("racing-admin"),
+        password,
+      });
+    const customer = await request(app)
+      .post("/api/v1/auth/customer/register")
+      .send({
+        workspaceSlug: runSlug("workspace-a"),
+        name: "Racing Customer",
+        email: runEmail("racing-customer"),
+        password,
+      });
+
+    assert.equal(admin.status, 409);
+    assert.equal(admin.body.error.code, "EMAIL_IN_USE");
+    assert.equal(customer.status, 409);
+    assert.equal(customer.body.error.code, "EMAIL_IN_USE");
+  });
+
+  it("registers a Customer without contacting an unavailable email provider", async (context) => {
     const originalFetch = globalThis.fetch;
     context.after(() => {
       globalThis.fetch = originalFetch;
     });
     globalThis.fetch = async () => new Response(null, { status: 403 });
     const email = runEmail("delivery-failure");
-    const tokenCount = await EmailToken.countDocuments({
-      purpose: "email_verification",
-    });
     const response = await request(providerApp)
       .post("/api/v1/auth/customer/register")
       .send({
@@ -302,25 +449,20 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
         email,
         password,
       });
-    assert.equal(response.status, 503);
-    assert.equal(response.body.error.code, "EMAIL_DELIVERY_FAILED");
-    assert.equal(await User.countDocuments({ email }), 0);
-    assert.equal(
-      await EmailToken.countDocuments({ purpose: "email_verification" }),
-      tokenCount,
-    );
+    assert.equal(response.status, 201);
+    const user = await User.findOne({ email }).orFail();
+    assert.equal(user.emailVerifiedAt, null);
+    assert.equal(await Membership.countDocuments({ userId: user._id }), 1);
+    assert.equal(await EmailToken.countDocuments({ userId: user._id }), 0);
   });
 
-  it("returns a safe delivery error and rolls back a partial Admin", async (context) => {
+  it("registers an Admin without contacting an unavailable email provider", async (context) => {
     const originalFetch = globalThis.fetch;
     context.after(() => {
       globalThis.fetch = originalFetch;
     });
     globalThis.fetch = async () => new Response(null, { status: 403 });
     const email = runEmail("admin-delivery-failure");
-    const tokenCount = await EmailToken.countDocuments({
-      purpose: "email_verification",
-    });
     const response = await request(providerApp)
       .post("/api/v1/auth/admin/register")
       .send({
@@ -328,17 +470,10 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
         email,
         password,
       });
-    assert.equal(response.status, 503);
-    assert.equal(response.body.error.code, "EMAIL_DELIVERY_FAILED");
-    assert.equal(
-      response.body.error.message,
-      "Verification email could not be sent. Please try again later.",
-    );
-    assert.equal(await User.countDocuments({ email }), 0);
-    assert.equal(
-      await EmailToken.countDocuments({ purpose: "email_verification" }),
-      tokenCount,
-    );
+    assert.equal(response.status, 201);
+    const user = await User.findOne({ email }).orFail();
+    assert.equal(user.emailVerifiedAt, null);
+    assert.equal(await EmailToken.countDocuments({ userId: user._id }), 0);
   });
 
   it("preserves the previous verification token when resend delivery fails", async (context) => {
@@ -347,10 +482,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
       globalThis.fetch = originalFetch;
     });
     const email = runEmail("resend-delivery-failure");
-    const registration = await register(email);
-    const originalToken = tokenFromPreview(
-      registration.body.developmentPreview,
-    );
+    const originalToken = (await createLegacyVerification(email)).token;
     globalThis.fetch = async () => new Response(null, { status: 503 });
 
     const resend = await request(providerApp)
@@ -360,7 +492,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     assert.equal(resend.status, 200);
     assert.equal(
       resend.body.message,
-      "If the account is eligible, a verification message has been sent.",
+      "If the account is eligible and email delivery is available, a verification message will be sent.",
     );
     assert.equal(resend.body.developmentPreview, undefined);
     assert.equal(
@@ -375,10 +507,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
 
   it("atomically replaces verification tokens after resend delivery succeeds", async () => {
     const email = runEmail("successful-token-replacement");
-    const registration = await register(email);
-    const originalToken = tokenFromPreview(
-      registration.body.developmentPreview,
-    );
+    const originalToken = (await createLegacyVerification(email)).token;
     const resend = await request(app)
       .post("/api/v1/auth/email/resend")
       .send({ email });
@@ -419,6 +548,10 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     assert.equal(existing.status, 200);
     assert.equal(missing.status, 200);
     assert.deepEqual(existing.body, missing.body);
+    assert.equal(
+      existing.body.message,
+      "If an account exists and email delivery is available, password reset instructions will be sent.",
+    );
     assert.equal(existing.body.developmentPreview, undefined);
   });
 
@@ -484,7 +617,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
 
   it("resets passwords and revokes every existing session", async () => {
     const email = runEmail("reset");
-    await verifyRegistration(email);
+    await registerActiveAccount(email);
     const first = await login(email);
     const second = await login(email);
     const forgot = await request(app)
@@ -517,7 +650,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
 
     const outsiderEmail = runEmail("outsider");
     const agentEmail = runEmail("agent");
-    await verifyRegistration(outsiderEmail);
+    await registerActiveAccount(outsiderEmail);
     const outsider = await login(outsiderEmail);
     assert.equal(
       (
@@ -606,7 +739,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
     );
   });
 
-  it("never exposes a Customer verification preview in production", async (context) => {
+  it("registers a production Customer without sending verification email", async (context) => {
     const originalFetch = globalThis.fetch;
     context.after(() => {
       globalThis.fetch = originalFetch;
@@ -621,6 +754,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
         password,
       });
     assert.equal(response.status, 201);
+    assert.equal(response.body.user.emailVerified, false);
     assert.equal(response.body.developmentPreview, undefined);
   });
 
@@ -751,7 +885,7 @@ describe("Phase 1 database integration", { concurrency: false }, () => {
       slug: workspaceASlug,
     }).orFail();
     const adminBEmail = runEmail("admin-b");
-    await verifyRegistration(adminBEmail);
+    await registerActiveAccount(adminBEmail);
     const adminB = await login(adminBEmail);
     const workspaceBSlug = runSlug("workspace-b");
     const workspaceB = await createWorkspace(

@@ -318,8 +318,8 @@ export function Landing() {
                 Bring your support work into one secure workspace.
               </h2>
               <p className="mx-auto mt-4 max-w-2xl text-sm leading-6 text-slate-300 sm:text-base">
-                Create an Admin account, verify your email, and set up your
-                workspace through the guided onboarding flow.
+                Create an Admin account and set up your workspace through the
+                guided onboarding flow.
               </p>
               <Link
                 className="ui-focus mt-7 inline-flex min-h-11 items-center rounded-lg bg-white px-5 text-sm font-semibold text-slate-950 hover:bg-slate-100"
@@ -749,15 +749,6 @@ export function Login() {
         {form.error && <AuthAlert>{form.error}</AuthAlert>}
         <SubmitButton busy={form.busy}>Sign in</SubmitButton>
       </form>
-      <p className="mt-5 text-center text-xs text-slate-500">
-        Need another verification email?{" "}
-        <Link
-          className="font-semibold text-indigo-700"
-          to="/resend-verification"
-        >
-          Resend verification
-        </Link>
-      </p>
     </AuthLayout>
   );
 }
@@ -778,7 +769,7 @@ export function Register({ customer = false }: { customer?: boolean }) {
     : "Create your Admin account";
   const description = customer
     ? "Register as a Customer using the slug supplied by your support team."
-    : "Start with a verified account, then create your SupportDesk workspace.";
+    : "Create your account, then sign in to set up your SupportDesk workspace.";
   return (
     <AuthLayout
       asideTitle={
@@ -800,16 +791,9 @@ export function Register({ customer = false }: { customer?: boolean }) {
       {form.outcome ? (
         <div className="space-y-4">
           <AuthAlert tone="success">
-            <strong className="block">
-              Check your verification instructions
-            </strong>
+            <strong className="block">Account ready</strong>
             <span>{form.outcome.message}</span>
-            <DevelopmentAction url={form.outcome.developmentPreview} />
           </AuthAlert>
-          <p className="text-sm leading-6 text-slate-600">
-            Verification links expire after 24 hours. If the message does not
-            arrive, request a new one from the resend-verification page.
-          </p>
           <Link
             className="ui-focus inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50"
             to="/login"
@@ -854,8 +838,8 @@ export function Register({ customer = false }: { customer?: boolean }) {
           </SubmitButton>
           <p className="text-center text-xs leading-5 text-slate-500">
             {customer
-              ? "Access is created only for the workspace identified above."
-              : "You will verify your email before creating a workspace."}
+              ? "Access is created immediately for the workspace identified above."
+              : "Your account is activated immediately after registration."}
           </p>
         </form>
       )}
@@ -1057,7 +1041,7 @@ export function WorkspaceSelector() {
   return (
     <OnboardingLayout
       title={`Welcome, ${session.user.name}`}
-      description="Choose a workspace to continue or create a new workspace if your verified account is eligible."
+      description="Choose a workspace to continue or create a new workspace."
       action={
         <Link
           className="ui-focus inline-flex min-h-11 items-center justify-center rounded-lg bg-indigo-600 px-4 text-sm font-semibold text-white hover:bg-indigo-700"
@@ -1067,14 +1051,6 @@ export function WorkspaceSelector() {
         </Link>
       }
     >
-      {!session.user.emailVerified && (
-        <div className="mb-6">
-          <AuthAlert tone="info">
-            Verify your email before creating a workspace. You can still open
-            workspaces where you already have active access.
-          </AuthAlert>
-        </div>
-      )}
       {session.memberships.length ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {session.memberships.map((membership) => {
