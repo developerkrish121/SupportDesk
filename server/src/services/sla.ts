@@ -12,6 +12,13 @@ import { priorities, Ticket } from "../models/ticket.js";
 
 const minute = 60_000;
 
+export function safeSlaErrorName(error: unknown): string {
+  const name = error instanceof Error ? error.name : "UnknownError";
+  return /^(?:Error|[A-Za-z][A-Za-z0-9]*Error)$/.test(name)
+    ? name
+    : "SlaEvaluationError";
+}
+
 export async function slaSnapshot(
   workspaceId: Types.ObjectId,
   priority: (typeof priorities)[number],
@@ -263,10 +270,7 @@ export async function evaluateSlaEvents(now = new Date()) {
         {
           $set: {
             workspaceId: ticket.workspaceId,
-            lastError:
-              error instanceof Error
-                ? error.message.slice(0, 500)
-                : "Unknown SLA processing error",
+            lastError: safeSlaErrorName(error),
             resolvedAt: null,
           },
           $inc: { attempts: 1 },

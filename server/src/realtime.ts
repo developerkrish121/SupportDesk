@@ -26,6 +26,19 @@ function cookie(header: string | undefined, name: string) {
     ?.slice(name.length + 1);
 }
 
+export async function runSocketOperation(
+  event: string,
+  operation: () => Promise<void>,
+  onFailure: () => void,
+): Promise<void> {
+  try {
+    await operation();
+  } catch {
+    console.error(JSON.stringify({ level: "error", event }));
+    onFailure();
+  }
+}
+
 async function identity(socket: Socket, environment: Environment) {
   const token = cookie(socket.handshake.headers.cookie, SESSION_COOKIE);
   if (!token) return null;
@@ -84,23 +97,29 @@ export function attachRealtime(server: HttpServer, environment: Environment) {
     void socket.join(sessionRoom(authenticated.sessionId));
     let attempts = 0;
     const permit = () => ++attempts <= 30;
-    socket.on("workspace:subscribe", async (raw, acknowledge) => {
+    socket.on("workspace:subscribe", (raw, acknowledge) => {
       if (!permit()) return socket.disconnect(true);
       const parsed = z
         .object({ workspaceId: z.string().length(24) })
         .safeParse(raw);
       if (!parsed.success) return acknowledge?.({ ok: false });
-      const membership = await Membership.findOne({
-        workspaceId: parsed.data.workspaceId,
-        userId: authenticated.userId,
-        role: "admin",
-        status: "active",
-      });
-      if (!membership) return acknowledge?.({ ok: false });
-      await socket.join(workspaceRoom(parsed.data.workspaceId));
-      acknowledge?.({ ok: true });
+      void runSocketOperation(
+        "socket_workspace_subscription_failed",
+        async () => {
+          const membership = await Membership.findOne({
+            workspaceId: parsed.data.workspaceId,
+            userId: authenticated.userId,
+            role: "admin",
+            status: "active",
+          });
+          if (!membership) return acknowledge?.({ ok: false });
+          await socket.join(workspaceRoom(parsed.data.workspaceId));
+          acknowledge?.({ ok: true });
+        },
+        () => acknowledge?.({ ok: false }),
+      );
     });
-    socket.on("ticket:subscribe", async (raw, acknowledge) => {
+    socket.on("ticket:subscribe", (raw, acknowledge) => {
       if (!permit()) return socket.disconnect(true);
       const parsed = z
         .object({
@@ -109,16 +128,22 @@ export function attachRealtime(server: HttpServer, environment: Environment) {
         })
         .safeParse(raw);
       if (!parsed.success) return acknowledge?.({ ok: false });
-      const access = await authorizedTicket(
-        authenticated.userId,
-        parsed.data.workspaceId,
-        parsed.data.ticketId,
+      void runSocketOperation(
+        "socket_ticket_subscription_failed",
+        async () => {
+          const access = await authorizedTicket(
+            authenticated.userId,
+            parsed.data.workspaceId,
+            parsed.data.ticketId,
+          );
+          if (!access) return acknowledge?.({ ok: false });
+          await socket.join(ticketRoom(access.ticket.id));
+          if (access.membership.role !== "customer")
+            await socket.join(ticketRoom(access.ticket.id, true));
+          acknowledge?.({ ok: true });
+        },
+        () => acknowledge?.({ ok: false }),
       );
-      if (!access) return acknowledge?.({ ok: false });
-      await socket.join(ticketRoom(access.ticket.id));
-      if (access.membership.role !== "customer")
-        await socket.join(ticketRoom(access.ticket.id, true));
-      acknowledge?.({ ok: true });
     });
     socket.on("ticket:unsubscribe", (raw) => {
       const parsed = z
@@ -129,13 +154,19 @@ export function attachRealtime(server: HttpServer, environment: Environment) {
         void socket.leave(ticketRoom(parsed.data.ticketId, true));
       }
     });
-    const validation = setInterval(async () => {
-      const session = await Session.exists({
-        _id: authenticated.sessionId,
-        revokedAt: null,
-        expiresAt: { $gt: new Date() },
-      });
-      if (!session) socket.disconnect(true);
+    const validation = setInterval(() => {
+      void runSocketOperation(
+        "socket_session_validation_failed",
+        async () => {
+          const session = await Session.exists({
+            _id: authenticated.sessionId,
+            revokedAt: null,
+            expiresAt: { $gt: new Date() },
+          });
+          if (!session) socket.disconnect(true);
+        },
+        () => socket.disconnect(true),
+      );
     }, 60_000);
     validation.unref();
     socket.on("disconnect", () => clearInterval(validation));

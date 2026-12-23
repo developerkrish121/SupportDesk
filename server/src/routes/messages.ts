@@ -33,6 +33,7 @@ import {
 } from "../services/attachment-storage.js";
 import { validateUpload } from "../utils/attachment-validation.js";
 import { emitMessage, emitNotification, emitTicket } from "../realtime.js";
+import { cleanupStoredAttachments } from "../services/attachment-cleanup.js";
 
 const multipart = multer({
   storage: multer.memoryStorage(),
@@ -356,8 +357,10 @@ export function messageRouter(
           uploaded.push({ key, file });
         }
       } catch (error) {
-        await Promise.allSettled(
-          uploaded.map(({ key }) => storage.delete(key)),
+        await cleanupStoredAttachments(
+          storage,
+          uploaded.map(({ key }) => key),
+          request.requestId,
         );
         if (error instanceof StorageUnavailableError)
           throw new HttpError(
@@ -457,18 +460,11 @@ export function messageRouter(
             await satisfyFirstResponse(ticket._id, createdAt, session);
         });
       } catch (error) {
-        const cleanup = await Promise.allSettled(
-          uploaded.map(({ key }) => storage.delete(key)),
+        await cleanupStoredAttachments(
+          storage,
+          uploaded.map(({ key }) => key),
+          request.requestId,
         );
-        if (cleanup.some((result) => result.status === "rejected"))
-          console.error(
-            JSON.stringify({
-              level: "error",
-              event: "attachment_cleanup_failed",
-              requestId: request.requestId,
-              messageId: messageId.toString(),
-            }),
-          );
         throw error;
       } finally {
         await session.endSession();

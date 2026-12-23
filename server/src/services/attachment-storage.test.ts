@@ -12,6 +12,8 @@ function fakeCloudinary(
   options: {
     uploadError?: Error;
     deleteError?: Error;
+    stallUpload?: boolean;
+    stallDelete?: boolean;
   } = {},
 ) {
   const state: { upload?: Record<string, unknown>; deleted?: string } = {};
@@ -24,10 +26,12 @@ function fakeCloudinary(
       ) {
         state.upload = upload;
         const stream = new PassThrough();
-        stream.on("finish", () => callback(options.uploadError));
+        if (!options.stallUpload)
+          stream.on("finish", () => callback(options.uploadError));
         return stream;
       },
       async destroy(key: string) {
+        if (options.stallDelete) return new Promise(() => undefined);
         if (options.deleteError) throw options.deleteError;
         state.deleted = key;
         return { result: "ok" };
@@ -99,5 +103,29 @@ describe("Cloudinary attachment storage", () => {
     );
     await assert.rejects(unavailable.get("opaque"), StorageUnavailableError);
     await assert.rejects(unavailable.delete("opaque"), StorageUnavailableError);
+  });
+
+  it("bounds stalled uploads, downloads, and deletes", async () => {
+    const stalled = fakeCloudinary({ stallUpload: true, stallDelete: true });
+    const fetcher = ((_input: unknown, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) =>
+        init?.signal?.addEventListener("abort", () =>
+          reject(new Error("aborted")),
+        ),
+      )) as typeof fetch;
+    const storage = new CloudinaryAttachmentStorage(
+      "cloud",
+      "key",
+      "secret",
+      fetcher,
+      stalled.client,
+      10,
+    );
+    await assert.rejects(
+      storage.put("opaque", Buffer.from("x"), "text/plain"),
+      StorageUnavailableError,
+    );
+    await assert.rejects(storage.get("opaque"), StorageUnavailableError);
+    await assert.rejects(storage.delete("opaque"), StorageUnavailableError);
   });
 });

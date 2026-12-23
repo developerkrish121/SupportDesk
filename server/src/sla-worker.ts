@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { connectDatabase, disconnectDatabase } from "./config/database.js";
 import { parseEnvironment } from "./config/env.js";
-import { evaluateSlaEvents } from "./services/sla.js";
+import { evaluateSlaEvents, safeSlaErrorName } from "./services/sla.js";
 
 async function run() {
   const environment = parseEnvironment(process.env);
@@ -16,8 +16,11 @@ async function run() {
 
 run().catch((error: unknown) => {
   console.error(
-    "SLA evaluation failed.",
-    error instanceof Error ? error.message : "Unknown error",
+    JSON.stringify({
+      level: "error",
+      event: "sla_evaluation_failed",
+      errorName: safeSlaErrorName(error),
+    }),
   );
   process.exit(1);
 });

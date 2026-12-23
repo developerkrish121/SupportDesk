@@ -12,7 +12,7 @@ import { Invitation } from "../models/invitation.js";
 import { Membership } from "../models/membership.js";
 import { Workspace } from "../models/workspace.js";
 import { User } from "../models/user.js";
-import { sendMail } from "../services/mail.js";
+import { MailDeliveryError, sendMail } from "../services/mail.js";
 import { recordAudit } from "../services/audit.js";
 import { revokeUserSockets } from "../realtime.js";
 import { asyncRoute, HttpError, validate } from "../utils/http.js";
@@ -364,6 +364,12 @@ export function workspaceRouter(environment: Environment) {
           { _id: invitationId, acceptedAt: null },
           { revokedAt: new Date() },
         );
+        if (error instanceof MailDeliveryError)
+          throw new HttpError(
+            503,
+            "EMAIL_DELIVERY_FAILED",
+            "Invitation email could not be sent. Please try again later.",
+          );
         throw error;
       }
       await recordAudit({
@@ -453,6 +459,12 @@ export function workspaceRouter(environment: Environment) {
         );
         existing.revokedAt = null;
         await existing.save();
+        if (error instanceof MailDeliveryError)
+          throw new HttpError(
+            503,
+            "EMAIL_DELIVERY_FAILED",
+            "Invitation email could not be sent. Please try again later.",
+          );
         throw error;
       }
     }),

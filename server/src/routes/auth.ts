@@ -16,8 +16,8 @@ import { Membership } from "../models/membership.js";
 import { Session } from "../models/session.js";
 import { User } from "../models/user.js";
 import { Workspace } from "../models/workspace.js";
-import { revokeSessionSockets } from "../realtime.js";
-import { sendMail } from "../services/mail.js";
+import { revokeSessionSockets, revokeUserSockets } from "../realtime.js";
+import { MailDeliveryError, sendMail } from "../services/mail.js";
 import { asyncRoute, HttpError, validate } from "../utils/http.js";
 import {
   createToken,
@@ -84,6 +84,58 @@ async function issueEmailToken(
   }
 }
 
+async function replaceVerificationToken(
+  environment: Environment,
+  userId: Types.ObjectId,
+  email: string,
+  workspaceId?: Types.ObjectId,
+) {
+  const token = createToken();
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60_000);
+  const link = `${environment.APP_ORIGIN}/verify-email?token=${encodeURIComponent(token)}`;
+  const mail = await sendMail(environment, {
+    to: email,
+    subject: "Verify your SupportDesk email",
+    text: link,
+  });
+  const session = await EmailToken.startSession();
+  try {
+    await session.withTransaction(async () => {
+      await EmailToken.updateMany(
+        { userId, purpose: "email_verification", consumedAt: null },
+        { consumedAt: new Date() },
+        { session },
+      );
+      await EmailToken.create(
+        [
+          {
+            userId,
+            workspaceId,
+            purpose: "email_verification",
+            tokenHash: hashToken(token, sessionSecret(environment)),
+            expiresAt,
+          },
+        ],
+        { session },
+      );
+    });
+  } finally {
+    await session.endSession();
+  }
+  return mail;
+}
+
+function logMailFailure(requestId: string, flow: string): void {
+  console.error(
+    JSON.stringify({
+      level: "error",
+      event: "email_delivery_failed",
+      requestId,
+      flow,
+    }),
+  );
+}
+
 async function createSession(environment: Environment, userId: Types.ObjectId) {
   const token = createToken();
   const csrfToken = createToken();
@@ -123,12 +175,23 @@ export function authRouter(environment: Environment) {
         email,
         passwordHash: await hashPassword(data.password),
       });
-      const mail = await issueEmailToken(
-        environment,
-        user._id,
-        email,
-        "email_verification",
-      );
+      let mail: Awaited<ReturnType<typeof issueEmailToken>>;
+      try {
+        mail = await issueEmailToken(
+          environment,
+          user._id,
+          email,
+          "email_verification",
+        );
+      } catch (error) {
+        if (!(error instanceof MailDeliveryError)) throw error;
+        await User.deleteOne({ _id: user._id });
+        throw new HttpError(
+          503,
+          "EMAIL_DELIVERY_FAILED",
+          "Verification email could not be sent. Please try again later.",
+        );
+      }
       response.status(201).json({
         user: userDto(user),
         message: "Registration succeeded. Verify your email to continue.",
@@ -201,7 +264,8 @@ export function authRouter(environment: Environment) {
             "email_verification",
             workspace._id,
           );
-        } catch {
+        } catch (error) {
+          if (!(error instanceof MailDeliveryError)) throw error;
           if (createdUser) await User.deleteOne({ _id: user._id });
           throw new HttpError(
             503,
@@ -354,19 +418,19 @@ export function authRouter(environment: Environment) {
           purpose: "email_verification",
           consumedAt: null,
         }).sort({ createdAt: -1 });
-        await EmailToken.updateMany(
-          { userId: user._id, purpose: "email_verification", consumedAt: null },
-          { consumedAt: new Date() },
-        );
-        preview = (
-          await issueEmailToken(
-            environment,
-            user._id,
-            user.email,
-            "email_verification",
-            previous?.workspaceId ?? undefined,
-          )
-        ).preview;
+        try {
+          preview = (
+            await replaceVerificationToken(
+              environment,
+              user._id,
+              user.email,
+              previous?.workspaceId ?? undefined,
+            )
+          ).preview;
+        } catch (error) {
+          if (!(error instanceof MailDeliveryError)) throw error;
+          logMailFailure(request.requestId, "email_verification_resend");
+        }
       }
       response.json({
         message:
@@ -387,14 +451,19 @@ export function authRouter(environment: Environment) {
       });
       let preview: string | undefined;
       if (user)
-        preview = (
-          await issueEmailToken(
-            environment,
-            user._id,
-            user.email,
-            "password_reset",
-          )
-        ).preview;
+        try {
+          preview = (
+            await issueEmailToken(
+              environment,
+              user._id,
+              user.email,
+              "password_reset",
+            )
+          ).preview;
+        } catch (error) {
+          if (!(error instanceof MailDeliveryError)) throw error;
+          logMailFailure(request.requestId, "password_reset_request");
+        }
       response.json({
         message:
           "If an account exists, password reset instructions have been sent.",
@@ -445,6 +514,7 @@ export function authRouter(environment: Environment) {
           { consumedAt: new Date() },
         ),
       ]);
+      revokeUserSockets(record.userId.toString());
       response.json({
         message: "Password reset succeeded. Sign in with the new password.",
       });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Environment } from "../config/env.js";
-import { sendMail } from "./mail.js";
+import { MailDeliveryError, sendMail } from "./mail.js";
 
 const baseEnvironment = {
   NODE_ENV: "development",
@@ -109,5 +109,47 @@ describe("mail delivery status", () => {
 
     assert.deepEqual(result, { delivery: "provider" });
     assert.equal(result.preview, undefined);
+  });
+
+  it("maps provider rejections without exposing provider details", async () => {
+    await assert.rejects(
+      sendMail(
+        {
+          ...baseEnvironment,
+          NODE_ENV: "test",
+          EMAIL_PROVIDER_API_KEY: "test-provider-key",
+          EMAIL_FROM: "support@example.test",
+        },
+        { to: "agent@example.test", subject: "Invite", text: "safe link" },
+        {
+          fetcher: async () => new Response("provider secret", { status: 503 }),
+        },
+      ),
+      (error: unknown) =>
+        error instanceof MailDeliveryError &&
+        error.message === "Email delivery is unavailable.",
+    );
+  });
+
+  it("bounds stalled provider requests", async () => {
+    const stalled = ((_input: unknown, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) =>
+        init?.signal?.addEventListener("abort", () =>
+          reject(new Error("aborted")),
+        ),
+      )) as typeof fetch;
+    await assert.rejects(
+      sendMail(
+        {
+          ...baseEnvironment,
+          NODE_ENV: "test",
+          EMAIL_PROVIDER_API_KEY: "test-provider-key",
+          EMAIL_FROM: "support@example.test",
+        },
+        { to: "agent@example.test", subject: "Invite", text: "safe link" },
+        { fetcher: stalled, timeoutMs: 10 },
+      ),
+      MailDeliveryError,
+    );
   });
 });
