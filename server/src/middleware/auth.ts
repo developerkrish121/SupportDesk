@@ -146,17 +146,30 @@ export function setSessionCookie(
   csrfToken: string,
   environment: Environment,
 ): void {
-  const shared = {
-    secure: environment.NODE_ENV === "production",
-    sameSite: environment.COOKIE_SAME_SITE,
-    ...(environment.COOKIE_DOMAIN ? { domain: environment.COOKIE_DOMAIN } : {}),
-  } as const;
+  const shared = cookieOptions(environment);
   response.cookie(SESSION_COOKIE, token, {
     ...shared,
     httpOnly: true,
     path: "/api/v1",
     maxAge: environment.SESSION_TTL_HOURS * 60 * 60 * 1000,
   });
+  setCsrfCookie(response, csrfToken, environment);
+}
+
+function cookieOptions(environment: Environment) {
+  return {
+    secure: environment.NODE_ENV === "production",
+    sameSite: environment.COOKIE_SAME_SITE,
+    ...(environment.COOKIE_DOMAIN ? { domain: environment.COOKIE_DOMAIN } : {}),
+  } as const;
+}
+
+export function setCsrfCookie(
+  response: Response,
+  csrfToken: string,
+  environment: Environment,
+): void {
+  const shared = cookieOptions(environment);
   response.cookie(CSRF_COOKIE, csrfToken, {
     ...shared,
     httpOnly: false,

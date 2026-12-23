@@ -10,6 +10,7 @@ import {
   requireCsrf,
   SESSION_COOKIE,
   sessionSecret,
+  setCsrfCookie,
   setSessionCookie,
 } from "../middleware/auth.js";
 import { EmailToken } from "../models/email-token.js";
@@ -368,6 +369,33 @@ export function authRouter(environment: Environment) {
         .select("workspaceId role status")
         .lean();
       response.json({ user: userDto(request.auth!.user), memberships });
+    }),
+  );
+
+  router.get(
+    "/csrf",
+    authenticate(environment),
+    asyncRoute(async (request, response) => {
+      if (request.get("Origin") !== environment.APP_ORIGIN)
+        throw new HttpError(
+          403,
+          "CSRF_ORIGIN_INVALID",
+          "The request origin is not allowed.",
+        );
+      const csrfToken = createToken();
+      const result = await Session.updateOne(
+        { _id: request.auth!.session._id, revokedAt: null },
+        { csrfTokenHash: hashToken(csrfToken, sessionSecret(environment)) },
+      );
+      if (result.matchedCount !== 1)
+        throw new HttpError(
+          401,
+          "UNAUTHENTICATED",
+          "The session is invalid or expired.",
+        );
+      setCsrfCookie(response, csrfToken, environment);
+      response.set("Cache-Control", "no-store");
+      response.json({ csrfToken });
     }),
   );
 
