@@ -22,7 +22,6 @@
 - [Running the application](#running-the-application)
 - [Testing and quality](#testing-and-quality)
 - [Security model](#security-model)
-- [Screenshots](#screenshots)
 - [Deployment](#deployment)
 - [Project status and limitations](#project-status-and-limitations)
 - [Future improvements](#future-improvements)
@@ -177,7 +176,6 @@ SupportDesk/
 │   └── package.json
 ├── docs/                          # Architecture, deployment and feature documentation
 ├── specifications/                # Approved product specifications
-├── qa-screenshots/                # Local visual-QA evidence
 ├── render.yaml                    # Render API and SLA Cron blueprint
 ├── package.json                   # npm workspace commands
 └── README.md
@@ -292,14 +290,19 @@ npm run build -w client
 npm run build -w server
 ```
 
-Current verified automated coverage is **165 passing tests**:
+Current verified frontend and backend coverage is **207 passing tests**:
 
-- **84 frontend tests** covering routes, roles, interaction states, responsive components, authentication/onboarding, tickets, Knowledge Base, notifications, administration, SLA, reporting, and error handling.
-- **81 backend tests** covering API behavior and MongoDB persistence, including authentication, CSRF, session revocation, tenant isolation, assignment visibility, internal-note privacy, attachment authorization, SLA evaluation, Knowledge Base, CSAT, invitations, and real-time authorization.
+- **88 frontend tests** covering routes, roles, interaction states, responsive components, authentication/onboarding, tickets, Knowledge Base, notifications, administration, SLA, reporting, and error handling.
+- **71 backend non-Atlas tests** covering server configuration, security controls, provider timeouts, orphan cleanup, SLA and Socket.IO failure containment, services, and database-independent regression behavior.
+- **48 Atlas integration tests** covering API behavior and MongoDB persistence, including authentication, CSRF, session revocation, tenant isolation, assignment visibility, internal-note privacy, attachment authorization, SLA evaluation, Knowledge Base, CSAT, invitations, and real-time authorization.
+
+Four additional provider-failure integration regressions are present but are
+not included in the verified Atlas count until the guarded database suite is
+explicitly authorized and executed.
 
 GitHub Actions executes the exact repository test command on Linux with an ephemeral MongoDB 8 replica set. The CI workflow also runs formatting, linting, TypeScript checks, both production builds, and the production-dependency audit. The latest workflow on the documented repository state passed.
 
-A completed Edge-based QA pass exercised core Admin, Agent, and Customer workflows, but the repository does not yet contain a reusable committed browser-E2E framework. Do not interpret component/API coverage as proof of every production integration.
+The repository contains a guarded Playwright foundation and partial Admin browser coverage. Agent and Customer browser suites and complete production-provider verification remain pending. Do not interpret component/API coverage as proof of every production integration.
 
 ## Security model
 
@@ -317,22 +320,6 @@ A completed Edge-based QA pass exercised core Admin, Agent, and Customer workflo
 - Integration cleanup is hard-guarded to `supportdesk_test`.
 
 Security controls reduce risk but do not replace production secret rotation, least-privilege Atlas and Cloudinary accounts, dependency monitoring, backups, or deployment smoke testing.
-
-## Screenshots
-
-### Public experience
-
-![SupportDesk public landing page](qa-screenshots/module10/public/landing-1440.png)
-
-### Admin ticket queue
-
-![Populated Admin ticket queue with search and filters](qa-screenshots/module3-populated/admin-queue-1440.png)
-
-### Customer ticket detail on mobile
-
-![Customer ticket detail at a mobile viewport](qa-screenshots/module4/customer-detail-390.png)
-
-The repository's visual-QA directory contains additional role and viewport evidence. Screenshots use local QA data and must not be treated as live production records.
 
 ## Deployment
 
@@ -374,7 +361,7 @@ Remaining limitations and verification boundaries:
 
 - End-to-end production authentication, cross-site cookies/CSRF, Resend inbox delivery, Cloudinary transfer and cleanup, multi-user authenticated Socket.IO, and SLA Cron run history still require live production smoke evidence.
 - Socket.IO rooms are process-local; horizontal API scaling requires sticky routing and a shared adapter.
-- There is no committed reusable browser-E2E suite even though targeted local browser QA has been performed.
+- Playwright provides a guarded browser-E2E foundation with partial Admin-focused coverage. Agent and Customer browser suites and full Admin workflow coverage remain pending.
 - Business-hour calendars, AI assistance, billing, and email-to-ticket ingestion are outside the approved scope.
 - Render scheduling availability and cost depend on the selected Render plan.
 

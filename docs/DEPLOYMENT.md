@@ -93,6 +93,51 @@ Recovery procedure:
 
 Backups are not verified until a restore rehearsal succeeds. Atlas access, billing tier, retention, and restore permissions are manual prerequisites.
 
+### Restore rehearsal evidence
+
+Run the rehearsal from Atlas with an operator who has backup-view and restore
+permissions. Never target the production cluster, `supportdesk_test`, or a
+database used by an application. Prefer a new, access-restricted restore cluster
+whose name includes the rehearsal date and change ticket. Keep application,
+worker, and Cron credentials unavailable to that target.
+
+Before starting, record without copying credentials or customer data:
+
+1. The source cluster, snapshot timestamp, snapshot status, and applicable
+   retention tier.
+2. The approved recovery point objective (RPO), recovery time objective (RTO),
+   and the incident timestamp the snapshot must precede.
+3. The isolated restore target and the operator approving it.
+4. Baseline collection names, document counts, and index names from an approved
+   non-production reference where comparison is appropriate.
+
+After Atlas reports the restore complete, connect with a dedicated read-only
+rehearsal user and verify:
+
+1. The restored database name is not a production, development, or automated
+   test database.
+2. Expected collections and index names are present, including unique tenant,
+   membership, ticket-number, SLA-event, and notification indexes.
+3. Collection counts are internally consistent and representative records can
+   resolve their workspace, membership, ticket, message, SLA snapshot, and
+   audit-event relationships.
+4. Read-only tenant-isolation queries do not return records from another
+   workspace, and authentication records retain password hashes, token hashes,
+   expiry fields, and revocation state without exposing their values.
+5. The elapsed restore time satisfies the approved RTO. Record the snapshot age
+   at restore time to evaluate the RPO.
+
+Store only sanitized evidence: timestamps, counts, index names, pass/fail
+results, and the change ticket. Do not store connection strings, credentials,
+tokens, message bodies, attachment identifiers, or customer data. Removing the
+temporary restore target is a separate, explicitly approved Atlas operation.
+
+Current repository evidence does not establish that Atlas Cloud Backup is
+enabled, what retention policy is active, when the latest successful snapshot
+completed, or that a restore rehearsal has passed. Production release approval
+must treat those items, the RPO/RTO, restore owner, and rehearsal date as open
+operational requirements until Atlas evidence is reviewed.
+
 ## Render API
 
 - Repository root: project root.

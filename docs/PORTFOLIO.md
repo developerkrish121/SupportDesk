@@ -41,7 +41,10 @@ React, TypeScript, Express, MongoDB, Socket.IO, Cloudinary, Render, Vercel
   with recovery and privacy-separated staff rooms.
 - Added private attachment proxying, versioned SLAs, Knowledge Base publishing,
   dashboards, and CSAT analytics.
-- Verified 75 automated frontend, API security, and guarded MongoDB tests.
+- Verified 207 frontend and backend tests: 88 frontend, 71 backend non-Atlas,
+  and 48 guarded Atlas integration tests.
+- Added a guarded Playwright foundation with partial Admin browser coverage;
+  Agent and Customer browser suites remain pending.
 
 ## Repository description
 
